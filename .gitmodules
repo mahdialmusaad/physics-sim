@@ -1,0 +1,12 @@
+[submodule "glfw"]
+	path = external/glfw
+	url = https://github.com/glfw/glfw
+[submodule "mgl"]
+	path = external/mgl
+	url = https://github.com/mahdialmusaad/mgl
+[submodule "vmath"]
+	path = external/vmath
+	url = https://github.com/mahdialmusaad/vmath
+[submodule "cutils"]
+	path = external/cutils
+	url = https://github.com/mahdialmusaad/cutils
