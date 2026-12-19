@@ -34,7 +34,7 @@ typedef struct
 	vec3 color;
 	float restitution, friction;
 	int cellc, index, mesh_id;
-	int is_static;
+	int is_static, is_touching;
 } p_object;
 
 typedef struct

@@ -28,6 +28,9 @@ typedef struct
 typedef struct
 {
 	mgl_uniform pvmat;
+	mgl_uniform campos;
+	mgl_uniform light_col;
+	mgl_uniform light_dir;
 	mgl_program objects;
 } p_graphical;
 
@@ -37,7 +40,7 @@ typedef struct
 	float air_density;
 
 	vec3 gravity;
-	vec3 light_diffuse;
+	vec3 light_colour;
 	vec3 light_direction;
 } p_environment;
 

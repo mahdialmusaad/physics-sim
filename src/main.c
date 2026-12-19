@@ -70,26 +70,22 @@ int main(void)
 	glfwSetErrorCallback(error_callback);
 	mglDebug(error_callback);
 
-	glfwInit();
-
+	if (!glfwInit()) return -1;
 	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-	if (!create_window(4, 6)) create_window(3, 3);
-
+	if (!create_window(4, 6) && !create_window(3, 3)) return 1;
 	glfwMakeContextCurrent(state.window);
 
 	glfwSetFramebufferSizeCallback(state.window, framebuffer_callback);
 	glfwSetCursorPosCallback(state.window, mouse_move_callback);
 	glfwSetMouseButtonCallback(state.window, mouse_click_callback);
 	glfwSetKeyCallback(state.window, key_callback);
-
 	glfwSetInputMode(state.window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
-	mglInit(glfwGetProcAddress, MGL_INIT_HIGHEST);
-
+	if (!mglInit(glfwGetProcAddress, MGL_INIT_HIGHEST)) return 1;
 	state.ssbo_supported = mglValue(MGL_VALUE_MAX_SSBOS) != 0;
 
-	input_init();
 	scene_init();
+	input_init();
 	physics_init();
 
 	mglFeature(MGL_DEPTH_LESS);
@@ -98,17 +94,26 @@ int main(void)
 
 	for (int i = 0; i < 5; ++i) {
 		p_object *cube = scene_add(P_CUBE);
+		float f = (float)i;
 		cube->color = vec3((float)i * 0.2f, 0.0f, 0.0f);
-		cube->rotation = quat(0.9659f, 0.2588f + (float)i * 0.1f, 0.0f, 0.0f);
-		cube->position = vec3(1.0f, (float)i * 1.5f, 1.0f);
+		cube->position = vec3(10.0f, 10.0f + f, -2.0f + i);
+		cube->velocity = vec3(0, -f * 5.0f, 0);
 		scene_update(cube);
 	}
 
 	p_object *flr = scene_add(P_CUBE);
-	flr->position = vec3(1.0f, -10.0f, 1.0f);
-	flr->scale = vec3(10.0f, 0.5f, 10.0f);
+	flr->position = vec3(1.0f, -10.0f, 0.0f);
+	flr->scale = vec3(30.0f, 2.0f, 30.0f);
 	flr->is_static = 1;
 	scene_update(flr);
+
+	p_object *flr2 = scene_add(P_CUBE);
+	flr2->position = vec3(10.0f, 2.0f, 0.0f);
+	flr2->scale = vec3(10.0f, 0.2f, 5.0f);
+	flr2->color = vec3(0, 0.5f, 0);
+	flr2->rotation = quatangleaxis(vec3normalize(vec3(0,0,1)), 45.0f * V_RADIANF);
+	flr2->is_static = 1;
+	scene_update(flr2);
 
 	double current_time = 0.0, last_time = 0.0;
 

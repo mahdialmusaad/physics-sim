@@ -3,6 +3,6 @@
 
 #include "scene.h"
 
-void cube_with_cube(p_object *a, p_object *b);
+int cube_with_cube(p_object *a, p_object *b);
 
 #endif

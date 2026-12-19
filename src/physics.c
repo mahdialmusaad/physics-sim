@@ -12,8 +12,8 @@ p_environment environment = {
 	.timescale = 1.0f,
 	.air_density = 1.225f,
 	.gravity = vec3(0, -9.81f, 0),
-	.light_diffuse = vec3(1.0f, 1.0f, 1.0f),
-	.light_direction = vec3(0.6f, 0.8f, 0.0f)
+	.light_colour = vec3(1.0f, 1.0f, 1.0f),
+	.light_direction = vec3(0.0f, -1.0f, 0.0f)
 };
 
 static cu_hmap hash_grid;
@@ -33,6 +33,7 @@ static void gravity_handler(p_object *obj)
 {
 	float scale = environment.timescale * PHYSICS_INTERVAL;
 	obj->velocity = vadd(obj->velocity, vmul(environment.gravity, scale));
+	obj->angular_velocity = vadd(obj->angular_velocity, vec3(0.01f, 0, 0));
 
 	float current_air_density = environment.air_density * vpow(1.0f - 2.25577f * 1.0e-5f * vmax(0.0f, obj->position.y), 4.25588f);
 	float vlen = vlength(obj->velocity), glen = vlength(environment.gravity);
@@ -48,15 +49,11 @@ static void gravity_handler(p_object *obj)
 static ivec3 pos_to_cell(vec3 p) { float d = 1.0f / SPATIAL_GRID_DIM; return ivec3(p.x * d, p.y * d, p.z * d); }
 static p_cell_bounds get_object_bounds(p_object *obj)
 {
-	mat3 rot = quattomat3(obj->rotation);
-	vec3 half = vmul(obj->scale, 0.5f);
-
-	vec3 aabb_half;
-	aabb_half.x = vabsf(rot.v[0].x) * half.x + vabsf(rot.v[1].x) * half.y + vabsf(rot.v[2].x) * half.z;
-	aabb_half.y = vabsf(rot.v[0].y) * half.x + vabsf(rot.v[1].y) * half.y + vabsf(rot.v[2].y) * half.z;
-	aabb_half.z = vabsf(rot.v[0].z) * half.x + vabsf(rot.v[1].z) * half.y + vabsf(rot.v[2].z) * half.z;
-
-	return (p_cell_bounds){ pos_to_cell(vsub(obj->position, aabb_half)), pos_to_cell(vadd(obj->position, aabb_half)) };
+	mat3 rotmat = quattomat3(obj->rotation);
+	mat3 absmat = mat3v(vabs(rotmat.v[0]), vabs(rotmat.v[1]), vabs(rotmat.v[2]));
+	vec3 localhalf = vmul(vabs(obj->scale), 0.5f);
+	vec3 worldhalf = vmul(absmat, localhalf);
+	return (p_cell_bounds){ pos_to_cell(vsub(obj->position, worldhalf)), pos_to_cell(vadd(obj->position, worldhalf)) };
 }
 
 static void reset_single_grid(const void *key, void *value, void *user) { (void)key; (void)user; ((p_cell *)value)->count = 0; }
@@ -114,9 +111,8 @@ static void check_nearby(p_object *obj, p_cell *nearby)
 
 static void resolve_collisions(p_object *obj, const p_cell *nearby)
 {
-	for (int i = 0; i < nearby->count; ++i) {
-		cube_with_cube(obj, nearby->objs[i]);
-	}
+	obj->is_touching = 0;
+	for (int i = 0; i < nearby->count; ++i) obj->is_touching |= cube_with_cube(obj, nearby->objs[i]);
 }
 
 void physics_step(void)
@@ -147,9 +143,10 @@ void physics_step(void)
 		for (int o = 0; o < d->n_objects; ++o) {
 			p_object *obj = &d->objects[o];
 			if (!obj->is_static) {
-				float ang_speed2 = vlength2(obj->angular_velocity), lin_speed2 = vlength2(obj->velocity);
-				obj->angular_velocity = vmul(obj->angular_velocity, ang_speed2 < 0.5f ? 0.85f : 0.99f);
-				obj->velocity = vmul(obj->velocity, lin_speed2 < 0.5f ? 0.9f : 0.995f);
+				float ldamp = obj->is_touching ? 0.95f : 0.999f, adamp = obj->is_touching ? 0.85f : 0.995f;
+				obj->velocity = vmul(obj->velocity, vpowf(ldamp, scale));
+				obj->angular_velocity = vmul(obj->angular_velocity, vpowf(adamp, scale));
+
 				obj->position = vadd(obj->position, vmul(obj->velocity, scale));
 				quat spin = quat(0.0f, obj->angular_velocity.x, obj->angular_velocity.y, obj->angular_velocity.z);
 				obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(spin, obj->rotation), 0.5f * scale)));
@@ -164,4 +161,6 @@ void physics_step(void)
 void physics_init(void)
 {
 	cu_hmap_init(&hash_grid, hash_grid_equivalence, hash_grid_hasher);
+	mglSetUniform(&graphics.objects, &graphics.light_dir, 1, &environment.light_direction);
+	mglSetUniform(&graphics.objects, &graphics.light_col, 1, &environment.light_colour);
 }

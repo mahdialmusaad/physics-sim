@@ -1,5 +1,4 @@
 #include "collisions.h"
-#include <stdio.h>
 
 static float object_mass(const p_object *obj)
 {
@@ -24,7 +23,7 @@ static mat3 inverse_inertia_tensor(const p_object *obj, mat3 rot)
 	return vmul(vmul(rot, local), vtranspose(rot));
 }
 
-void cube_with_cube(p_object *a, p_object *b)
+int cube_with_cube(p_object *a, p_object *b)
 {
 	// Extract local axes and half extents (scale * 0.5)
 	mat3 rot_a = quattomat3(a->rotation), rot_b = quattomat3(b->rotation);
@@ -59,7 +58,7 @@ void cube_with_cube(p_object *a, p_object *b)
 		float overlap = (proj_a + proj_b) - vabs(vdot(dif, target));
 
 		// Separating axis found, so no collision occurred.
-		if (overlap <= 0.0f) return;
+		if (overlap <= 0.0f) return 0;
 		else if (overlap < min_penetration) {
 			min_penetration = overlap;
 			normal = target;
@@ -88,7 +87,6 @@ void cube_with_cube(p_object *a, p_object *b)
 		support_b = vadd(support_b, vmul(axes_b[i], half_extent_b * factor_b));
 	}
 
-
 	vec3 contact = b->is_static ? support_a : vmul(vadd(support_a, support_b), 0.5f);
 	vec3 r_a = vsub(contact, a->position), r_b = vsub(contact, b->position);
 
@@ -100,7 +98,7 @@ void cube_with_cube(p_object *a, p_object *b)
 
 	// Already separating, no need to resolve
 	float vel_intensity = vdot(relative_vel, normal);
-	if (vel_intensity > 0.0f) return;
+	if (vel_intensity > 0.0f) return 1;
 
 	// Combine properties for final impulse calculation
 	float e = vel_intensity < -2.0f ? vmin(a->restitution, b->restitution) : 0.0f, mu = vsqrt(a->friction * b->friction);
@@ -144,10 +142,12 @@ void cube_with_cube(p_object *a, p_object *b)
 	}
 
 	// Apply positional correction to avoid clipping and sinking issues
-	const float percent = 0.8f; // Penetration percentage to correct
-	const float slop = 0.001f; // Penetration allowance to prevent objects from jittering
+	const float percent = 0.2f; // Penetration percentage to correct
+	const float slop = 0.005f; // Penetration allowance to prevent objects from jittering
 
 	vec3 correction = vmul(normal, (vmaxf(min_penetration - slop, 0.0f) / sum_imass) * percent);
 	a->position = vsub(a->position, vmul(correction, a_imass));
 	b->position = vadd(b->position, vmul(correction, b_imass));
+
+	return 1;
 }

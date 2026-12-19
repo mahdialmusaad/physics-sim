@@ -64,6 +64,7 @@ static void camera_move(p_direction dir)
 		break;
 	}
 
+	mglSetUniform(&graphics.objects, &graphics.campos, 1, &camera.position);
 	update_pvmat();
 }
 

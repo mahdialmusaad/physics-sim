@@ -85,22 +85,32 @@ void scene_init(void)
 	"layout (location = 1) in vec3 i_normal;"
 	"layout (std140) P_BUFFER p_mats { mat4 models[" STR(MAX_OBJECTS_PER_MESH) "]; };"
 	"layout (std140) P_BUFFER p_cols { vec4 colors[" STR(MAX_OBJECTS_PER_MESH) "]; };"
-	"out vec4 obj_col;"
-	"out vec3 normal;"
+	"out vec3 ocol, onormal, opos;"
 	"uniform mat4 pvmat;"
 	"void main() {"
 		"mat4 model = models[gl_InstanceID];"
-		"obj_col = colors[gl_InstanceID];"
-		"gl_Position = pvmat * model * vec4(i_position, 1.0);"
-		"normal = i_normal;"
+		"vec4 wpos = model * vec4(i_position, 1.0);"
+		"gl_Position = pvmat * wpos;"
+		"ocol = colors[gl_InstanceID].rgb;"
+		"opos = wpos.xyz;"
+		"onormal = normalize(mat3(transpose(inverse(model))) * i_normal);"
 	"}";
 
 	const char *fragment_glsl =
-	"in vec4 obj_col;"
-	"in vec3 normal;"
+	"in vec3 ocol, onormal, opos;"
+	"uniform vec3 light_dir, light_col;"
+	"uniform vec3 campos;"
+	"float ambientstr = 0.2, specstr = 0.35, objshiny = 32.0;"
 	"out vec4 final_col;"
 	"void main() {"
-		"final_col = obj_col ;"
+		"vec3 N = normalize(onormal), L = normalize(-light_dir), V = normalize(campos - opos);"
+		"vec3 ambient = light_col * ambientstr;"
+		"float diff = max(dot(N, L), 0.0);"
+		"vec3 diffuse = light_col * diff;"
+		"vec3 H = normalize(L + V);"
+		"float spec = (diff > 0.0) ? pow(max(dot(N, H), 0.0), objshiny) : 0.0;"
+		"vec3 specular = light_col * spec * specstr;"
+		"final_col = vec4((ambient + diffuse + specular) * ocol, 1.0);"
 	"}";
 
 	const char *vertex_sources[] = { version_glsl, vertex_glsl }, *fragment_sources[] = { version_glsl, fragment_glsl };
@@ -110,6 +120,9 @@ void scene_init(void)
 	};
 	graphics.objects = mglCreateProgram(shaders, COUNTOF(shaders));
 	graphics.pvmat = mglLocateUniform(&graphics.objects, "pvmat");
+	graphics.campos = mglLocateUniform(&graphics.objects, "campos");
+	graphics.light_col = mglLocateUniform(&graphics.objects, "light_col");
+	graphics.light_dir = mglLocateUniform(&graphics.objects, "light_dir");
 }
 
 p_object *scene_add(p_mesh_id type)
@@ -120,18 +133,17 @@ p_object *scene_add(p_mesh_id type)
 	p_object *p = &d->objects[d->n_objects];
 	p->position = vec3i;
 	p->rotation = quati;
-	p->scale = vec3(1, 1, 1);
-	p->velocity = vec3i;
+	p->scale = vec3(1,1,1);
+	p->velocity = vec3i,
 	p->angular_velocity = vec3i;
-	p->color = vec3(0.5f, 0.5f, 0.5f);
-	p->friction = 0.2f;
-	p->restitution = 0.1f;
-	p->cellc = 0;
+	p->color = vec3(0.5,0.5,0.5);
+	p->restitution = 0.2f,
+	p->friction = 0.8f,
+	p->cellc = 0,
+	p->index = d->n_objects++,
 	p->mesh_id = type;
-	p->index = d->n_objects;
-	p->is_static = 0;
-	++d->n_objects;
-
+	p->is_static = 0,
+	p->is_touching = 0;
 	return p;
 }
 
