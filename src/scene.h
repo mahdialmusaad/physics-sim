@@ -55,7 +55,7 @@ void scene_init(void);
 p_object *scene_add(p_mesh_id type);
 void scene_update(p_object *obj);
 mat4 object_model(const p_object *obj);
-
+mat4 object_normal(mat4 model);
 void scene_draw(void);
 
 #endif

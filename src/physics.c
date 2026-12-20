@@ -129,7 +129,7 @@ void physics_step(void)
 
 	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
 		p_drawer *d = &drawers[i];
-		mat4 mats[d->n_objects];
+		mat4 mats[d->n_objects*2];
 
 		for (int o = 0; o < d->n_objects; ++o) {
 			p_object *obj = &d->objects[o];
@@ -151,7 +151,8 @@ void physics_step(void)
 				quat spin = quat(0.0f, obj->angular_velocity.x, obj->angular_velocity.y, obj->angular_velocity.z);
 				obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(spin, obj->rotation), 0.5f * scale)));
 			}
-			mats[o] = object_model(obj);
+			mats[o * 2] = object_model(obj);
+			mats[o * 2 + 1] = object_normal(mats[o * 2]);
 		}
 
 		mglBufferDataPartial(&d->matrices, mats, 0, sizeof mats);

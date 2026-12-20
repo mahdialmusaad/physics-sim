@@ -71,7 +71,7 @@ void scene_init(void)
 		d->matrices = mglCreateBuffer(state.ssbo_supported ? MGL_BUFFER_SHADER_STORAGE : MGL_BUFFER_UNIFORM);
 
 		mglBufferData(&d->colours, MGL_USAGE_DYNAMIC, NULL, sizeof(vec4) * MAX_OBJECTS_PER_MESH);
-		mglBufferData(&d->matrices, MGL_USAGE_DYNAMIC, NULL, sizeof(mat4) * MAX_OBJECTS_PER_MESH);
+		mglBufferData(&d->matrices, MGL_USAGE_DYNAMIC, NULL, sizeof(mat4[2]) * MAX_OBJECTS_PER_MESH);
 		mglBufferData(&d->vbo, MGL_USAGE_CONSTANT, meshes[i].vertices, sizeof(p_vertex) * meshes[i].count);
 
 		d->ds = mglCreateDataStore();
@@ -83,17 +83,18 @@ void scene_init(void)
 	const char *vertex_glsl =
 	"layout (location = 0) in vec3 i_position;"
 	"layout (location = 1) in vec3 i_normal;"
-	"layout (std140) P_BUFFER p_mats { mat4 models[" STR(MAX_OBJECTS_PER_MESH) "]; };"
+	"struct matdata { mat4 model, normal; };"
+	"layout (std140) P_BUFFER p_mats { matdata mats[" STR(MAX_OBJECTS_PER_MESH) "]; };"
 	"layout (std140) P_BUFFER p_cols { vec4 colors[" STR(MAX_OBJECTS_PER_MESH) "]; };"
 	"out vec3 ocol, onormal, opos;"
 	"uniform mat4 pvmat;"
 	"void main() {"
-		"mat4 model = models[gl_InstanceID];"
-		"vec4 wpos = model * vec4(i_position, 1.0);"
+		"matdata m = mats[gl_InstanceID];"
+		"vec4 wpos = m.model * vec4(i_position, 1.0);"
 		"gl_Position = pvmat * wpos;"
 		"ocol = colors[gl_InstanceID].rgb;"
 		"opos = wpos.xyz;"
-		"onormal = normalize(mat3(transpose(inverse(model))) * i_normal);"
+		"onormal = normalize(mat3(m.normal) * i_normal);"
 	"}";
 
 	const char *fragment_glsl =
@@ -151,10 +152,8 @@ void scene_update(p_object *obj)
 {
 	if (!obj) return;
 	p_drawer *d = &drawers[obj->mesh_id];
-	mat4 mat = object_model(obj);
 	vec4 col = vec4(obj->color.x, obj->color.y, obj->color.z, 1.0f);
 	mglBufferDataPartial(&d->colours, &col, sizeof(vec4) * obj->index, sizeof col);
-	mglBufferDataPartial(&d->matrices, &mat, sizeof(mat4) * obj->index, sizeof mat);
 }
 
 mat4 object_model(const p_object *obj)
@@ -171,6 +170,11 @@ mat4 object_model(const p_object *obj)
 	model.v[3] = vec4(obj->position.x, obj->position.y, obj->position.z, 1.0f);
 
 	return model;
+}
+
+mat4 object_normal(mat4 model)
+{
+	return vtranspose(vinverse(model));
 }
 
 void scene_draw(void)
