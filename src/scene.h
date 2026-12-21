@@ -32,9 +32,9 @@ typedef struct
 	vec3 position; quat rotation; vec3 scale;
 	vec3 velocity, angular_velocity;
 	vec3 color;
-	float restitution, friction;
+	float restitution, friction, sleep_timer;
 	int cellc, index, mesh_id;
-	int is_static, is_touching;
+	int is_static, is_touching, is_sleeping;
 } p_object;
 
 typedef struct
@@ -54,6 +54,7 @@ void scene_init(void);
 
 p_object *scene_add(p_mesh_id type);
 void scene_update(p_object *obj);
+void scene_update_all(void);
 mat4 object_model(const p_object *obj);
 mat4 object_normal(mat4 model);
 void scene_draw(void);

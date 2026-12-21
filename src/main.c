@@ -92,35 +92,54 @@ int main(void)
 	mglFeature(MGL_CULL_BACK_CW);
 	mglColor(MGL_COLOR_CLEAR, 0.2f, 0.2f, 0.2f, 1.0f);
 
-	for (int i = 0; i < 5; ++i) {
-		p_object *cube = scene_add(P_CUBE);
-		float f = (float)i;
-		cube->color = vec3((float)i * 0.2f, 0.0f, 0.0f);
-		cube->position = vec3(10.0f, 10.0f + f, -2.0f + i);
-		cube->velocity = vec3(0, -f * 5.0f, 0);
-		scene_update(cube);
+	float scale = 30.0f, wall_height = 5.0f, slide_length = 12.0f;
+
+	p_object *floor = scene_add(P_CUBE);
+	floor->scale = vec3(scale,1,scale);
+
+	for (int i = 0; i < 4; ++i) {
+		p_object *wall = scene_add(P_CUBE);
+		float wall_y = wall_height * 0.5f - 0.5f, slide_y = wall_height * 1.5f, rotl = i%2 ? 45.0f : -45.0f;
+		wall->scale = vec3(i > 1 ? 1.0f : scale + 1.0f, wall_height, i > 1 ? scale + 1.0f : 1.0f);
+		if (i == 0) wall->position = vec3(0.5f, wall_y, scale*0.5f + 0.5f);
+		else if (i == 1) wall->position = vec3(-0.5f, wall_y, -scale*0.5f - 0.5f);
+		else if (i == 2) wall->position = vec3(-scale*0.5f - 0.5f, wall_y, 0.5f);
+		else wall->position = vec3(scale*0.5f + 0.5f, wall_y, -0.5f);
+		p_object *slide = scene_add(P_CUBE);
+		slide->scale = vec3(i > 1 ? slide_length : vmin(scale, 8.0f), 0.5f, i > 1 ? vmin(scale, 8.0f) : slide_length);
+		slide->color = vec3(0.0f, 0.8f, 0.0f);
+		slide->rotation = quatangleaxis(vec3normalize(vec3(i>1?0.0f:rotl, 0.0f, i>1?rotl:0.0f)), 45.0f * V_RADIANF);
+		if (i == 0) slide->position = vec3(0.0f, slide_y, scale*0.5f);
+		else if (i == 1) slide->position = vec3(0.0f, slide_y, -scale*0.5f);
+		else if (i == 2) slide->position = vec3(-scale*0.5f, slide_y, 0.0f);
+		else slide->position = vec3(scale*0.5f, slide_y, 0.0f);
 	}
 
-	p_object *flr = scene_add(P_CUBE);
-	flr->position = vec3(1.0f, -10.0f, 0.0f);
-	flr->scale = vec3(30.0f, 2.0f, 30.0f);
-	flr->is_static = 1;
-	scene_update(flr);
-
-	p_object *flr2 = scene_add(P_CUBE);
-	flr2->position = vec3(10.0f, 2.0f, 0.0f);
-	flr2->scale = vec3(10.0f, 0.2f, 5.0f);
-	flr2->color = vec3(0, 0.5f, 0);
-	flr2->rotation = quatangleaxis(vec3normalize(vec3(0,0,1)), 45.0f * V_RADIANF);
-	flr2->is_static = 1;
-	scene_update(flr2);
-
+	scene_update_all();
 	double current_time = 0.0, last_time = 0.0;
+	float add_time = 0.0f;
 
 	while (!glfwWindowShouldClose(state.window)) {
 		last_time = current_time;
 		current_time = glfwGetTime();
 		state.dt = (float)(current_time - last_time);
+		add_time += state.dt;
+
+		if (add_time > 0.5f) {
+			p_object *o = scene_add(P_CUBE);
+			add_time = 0.0f;
+			if (o) {
+				o->scale = vec3(vfrand() * 2.0f + 0.4f, vfrand() * 2.0f + 0.4f, vfrand() * 2.0f + 0.4f);
+				o->color = vec3(vfrand(), vfrand(), vfrand());
+				const vec3 dirs[5] = { {0,0,0}, {0,0,1}, {0,0,-1}, {-1,0,0}, {1,0,0} };
+				vec3 d = dirs[vrand()%5];
+				o->position = vmul(d,scale*0.5f + (float)vfrand());
+				o->position = vadd(o->position, vec3(vfrand(),vfrand(),vfrand()));
+				o->position.y = wall_height * 2.0f + vfrand() * 20.0f;
+				o->is_static = 0;
+				scene_update(o);
+			}
+		}
 
 		mglClear(MGL_CLEAR_COLOR | MGL_CLEAR_DEPTH);
 		glfwPollEvents();

@@ -140,11 +140,13 @@ p_object *scene_add(p_mesh_id type)
 	p->color = vec3(0.5,0.5,0.5);
 	p->restitution = 0.2f,
 	p->friction = 0.8f,
+	p->sleep_timer = 0.0f;
 	p->cellc = 0,
 	p->index = d->n_objects++,
 	p->mesh_id = type;
-	p->is_static = 0,
+	p->is_static = 1,
 	p->is_touching = 0;
+	p->is_sleeping = 0;
 	return p;
 }
 
@@ -154,6 +156,18 @@ void scene_update(p_object *obj)
 	p_drawer *d = &drawers[obj->mesh_id];
 	vec4 col = vec4(obj->color.x, obj->color.y, obj->color.z, 1.0f);
 	mglBufferDataPartial(&d->colours, &col, sizeof(vec4) * obj->index, sizeof col);
+	mat4 mats[2];
+	mats[0] = object_model(obj);
+	mats[1] = object_normal(mats[0]);
+	mglBufferDataPartial(&d->matrices, mats, sizeof mats * obj->index, sizeof mats);
+}
+
+void scene_update_all(void)
+{
+	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
+		p_drawer *d = &drawers[i];
+		for (int o = 0; o < d->n_objects; ++o) scene_update(&d->objects[o]);
+	}
 }
 
 mat4 object_model(const p_object *obj)
