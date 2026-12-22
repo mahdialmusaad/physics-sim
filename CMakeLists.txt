@@ -12,7 +12,6 @@ set(GLFW_BUILD_DOCS OFF)
 set(GLFW_INSTALL OFF)
 
 # Add the other (non header-only) CMake projects to create their corresponding library targets
-add_subdirectory(external/cutils)
 add_subdirectory(external/glfw)
 add_subdirectory(external/mgl)
 
@@ -23,6 +22,7 @@ add_executable(app
 
 	src/input.c
 	src/scene.c
+	src/nearby.c
 	src/physics.c
 	src/collisions.c
 )
@@ -41,7 +41,7 @@ endif()
 # Add src and external directories to include paths
 target_include_directories(app PRIVATE external PRIVATE src)
 # Link the libraries so we actually get the function definitions
-target_link_libraries(app PRIVATE glfw PRIVATE cutils PRIVATE mgl)
+target_link_libraries(app PRIVATE glfw PRIVATE mgl)
 
 # On Linux, gcc and clang do not automatically link the
 # standard mathematical library (libm), so add it manually.

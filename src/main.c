@@ -92,7 +92,7 @@ int main(void)
 	mglFeature(MGL_CULL_BACK_CW);
 	mglColor(MGL_COLOR_CLEAR, 0.2f, 0.2f, 0.2f, 1.0f);
 
-	float scale = 30.0f, wall_height = 5.0f, slide_length = 12.0f;
+	float scale = 30.0f, wall_height = 8.0f, slide_length = 12.0f, slide_width = 15.0f;
 
 	p_object *floor = scene_add(P_CUBE);
 	floor->scale = vec3(scale,1,scale);
@@ -106,7 +106,7 @@ int main(void)
 		else if (i == 2) wall->position = vec3(-scale*0.5f - 0.5f, wall_y, 0.5f);
 		else wall->position = vec3(scale*0.5f + 0.5f, wall_y, -0.5f);
 		p_object *slide = scene_add(P_CUBE);
-		slide->scale = vec3(i > 1 ? slide_length : vmin(scale, 8.0f), 0.5f, i > 1 ? vmin(scale, 8.0f) : slide_length);
+		slide->scale = vec3(i > 1 ? slide_length : slide_width, 0.5f, i > 1 ? slide_width : slide_length);
 		slide->color = vec3(0.0f, 0.8f, 0.0f);
 		slide->rotation = quatangleaxis(vec3normalize(vec3(i>1?0.0f:rotl, 0.0f, i>1?rotl:0.0f)), 45.0f * V_RADIANF);
 		if (i == 0) slide->position = vec3(0.0f, slide_y, scale*0.5f);
@@ -116,16 +116,15 @@ int main(void)
 	}
 
 	scene_update_all();
-	double current_time = 0.0, last_time = 0.0;
+	double current_time = glfwGetTime() - PHYSICS_INTERVAL, last_time;
 	float add_time = 0.0f;
 
 	while (!glfwWindowShouldClose(state.window)) {
 		last_time = current_time;
 		current_time = glfwGetTime();
 		state.dt = (float)(current_time - last_time);
-		add_time += state.dt;
 
-		if (add_time > 0.5f) {
+		if ((add_time += state.dt) > 0.01f) {
 			p_object *o = scene_add(P_CUBE);
 			add_time = 0.0f;
 			if (o) {

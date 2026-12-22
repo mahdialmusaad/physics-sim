@@ -1,12 +1,8 @@
 #include "collisions.h"
 #include "physics.h"
+#include "nearby.h"
 #include "state.h"
 #include "scene.h"
-
-#include "cutils/cutils.h"
-
-#include <stdlib.h>
-#include <stdio.h>
 
 p_environment environment = {
 	.timescale = 1.0f,
@@ -16,113 +12,38 @@ p_environment environment = {
 	.light_direction = vec3(-0.2f, -1.0f, -0.2f)
 };
 
-static cu_hmap hash_grid;
-
-typedef struct
-{
-	p_object *objs[SPATIAL_GRID_MAX];
-	int count;
-} p_cell;
-
-typedef struct { ivec3 low, high; } p_cell_bounds;
-
 static float scale_multiplier(void) { return environment.timescale * PHYSICS_INTERVAL; }
-static float current_scale;
-
-static int hash_grid_equivalence(const void *ka, const void *kb) { ivec3 a = *(ivec3 *)ka, b = *(ivec3 *)kb; return a.x == b.x && a.y == b.y && a.z == b.z; }
-static u64 hash_grid_hasher(const void *k) { ivec3 v = *(ivec3 *)k; return ((size_t)v.x * 73856093) ^ ((size_t)v.y * 19349663) ^ ((size_t)v.z * 83492791); }
-
-static ivec3 pos_to_cell(vec3 p) { float d = 1.0f / SPATIAL_GRID_DIM; return ivec3(p.x * d, p.y * d, p.z * d); }
-static p_cell_bounds get_object_bounds(p_object *obj)
-{
-	mat3 rotmat = quattomat3(obj->rotation);
-	mat3 absmat = mat3v(vabs(rotmat.v[0]), vabs(rotmat.v[1]), vabs(rotmat.v[2]));
-	vec3 localhalf = vmul(vabs(obj->scale), 0.5f);
-	vec3 worldhalf = vmul(absmat, localhalf);
-	return (p_cell_bounds){ pos_to_cell(vsub(obj->position, worldhalf)), pos_to_cell(vadd(obj->position, worldhalf)) };
-}
-
-static void reset_single_grid(const void *key, void *value, void *user) { (void)key; (void)user; ((p_cell *)value)->count = 0; }
-
-#define CELLS_ITERATE(c, b) for (c.x = b.low.x; c.x <= b.high.x; ++c.x) for (c.y = b.low.y; c.y <= b.high.y; ++c.y) for (c.z = b.low.z; c.z <= b.high.z; ++c.z)
-
-static void generate_grid_object(p_object *obj)
-{
-	p_cell_bounds b = get_object_bounds(obj);
-	ivec3 c;
-
-	CELLS_ITERATE(c, b) {
-		p_cell *near = cu_hmap_find(&hash_grid, &c);
-		if (!near) {
-			p_cell *cell_add = malloc(sizeof *cell_add);
-			ivec3 *key_copy = malloc(sizeof *key_copy);
-			cell_add->count = 0;
-			*key_copy = c;
-			cu_hmap_add(&hash_grid, cell_add, key_copy);
-			near = cell_add;
-		}
-
-		if (near->count >= SPATIAL_GRID_MAX) continue;
-		near->objs[near->count++] = obj;
-	}
-}
-
-static void generate_grid(void)
-{
-	cu_hmap_iterate(&hash_grid, NULL, reset_single_grid);
-
-	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
-		p_drawer *d = &drawers[i];
-		for (int o = 0; o < d->n_objects; ++o) generate_grid_object(&d->objects[o]);
-	}
-}
-
-static void check_nearby(p_object *obj, p_cell *nearby)
-{
-	p_cell_bounds b = get_object_bounds(obj);
-	static int cell_iteration = 1;
-	ivec3 c;
-
-	nearby->count = 0;
-
-	CELLS_ITERATE(c, b) {
-		p_cell *near = cu_hmap_find(&hash_grid, &c);
-		if (!near) continue;
-		for (int i = 0; i < near->count; ++i) {
-			p_object *o = near->objs[i];
-			if (obj == o || o->cellc == cell_iteration) continue;
-			nearby->objs[nearby->count++] = o;
-			if (nearby->count >= SPATIAL_GRID_MAX) return;
-		}
-	}
-}
-
 
 static void gravity_handler(p_object *obj)
 {
 	if (obj->is_static || obj->is_sleeping) return;
-	obj->velocity = vadd(obj->velocity, vmul(environment.gravity, current_scale));
+	obj->velocity = vadd(obj->velocity, vmul(environment.gravity, scale_multiplier()));
 
 	float current_air_density = environment.air_density * vpow(1.0f - 2.25577f * 1.0e-5f * vmax(0.0f, obj->position.y), 4.25588f);
 	float vlen = vlength(obj->velocity), glen = vlength(environment.gravity);
 	if (vlen <= V_EPSILON || glen <= V_EPSILON || current_air_density <= V_EPSILON) return;
 
 	const p_mesh *mesh = &meshes[obj->mesh_id];
-	float terminal = vsqrt((2.0f * mesh->mass * glen) / (current_air_density * mesh->cross * mesh->drag));
-	float drag_less = glen * vpow(vlen / terminal, 2.0f), drag_dv = vmin(drag_less * current_scale, vlen);
+	float volume_sc = obj->scale.x * obj->scale.y * obj->scale.z;
+	float terminal = vsqrt((2.0f * mesh->mass * volume_sc * glen) / (current_air_density * mesh->cross * vpow(volume_sc, 2.0f / 3.0f) * mesh->drag));
+	float drag_less = glen * vpow(vlen / terminal, 2.0f), drag_dv = vmin(drag_less * scale_multiplier(), vlen);
 
 	obj->velocity = vsub(obj->velocity, vmul(vdiv(obj->velocity, vlen), drag_dv));
 }
 
 static void collision_handler(p_object *obj)
 {
-	p_cell nearby;
-	check_nearby(obj, &nearby);
+	p_nearby nearby;
+	get_nearby(obj, &nearby);
+	obj->is_touching = 0;
 
+	int obj_immovable = obj->is_sleeping || obj->is_static;
 	for (int i = 0; i < nearby.count; ++i) {
 		p_object *other = nearby.objs[i];
-		if ((obj->is_sleeping || obj->is_static) && (other->is_sleeping || other->is_static)) continue;
-		obj->is_touching = cube_with_cube(obj, other);
+		if (obj_immovable && (other->is_sleeping || other->is_static)) continue;
+		if (!detect_resolve_collision(obj, other)) continue;
+
+		obj->is_touching = 1;
 		if (obj->is_sleeping && !other->is_static) obj->is_sleeping = vlength2(obj->velocity) > 0.01f;
 		if (other->is_sleeping && !obj->is_static) other->is_sleeping = vlength2(other->velocity) > 0.01f;
 	}
@@ -133,20 +54,20 @@ static void integrate_handler(p_object *obj)
 	if (obj->is_static || obj->is_sleeping) return;
 
 	float ldamp = obj->is_touching ? 0.95f : 0.999f, adamp = obj->is_touching ? 0.85f : 0.995f;
-	obj->velocity = vmul(obj->velocity, vpowf(ldamp, current_scale));
-	obj->angular_velocity = vmul(obj->angular_velocity, vpowf(adamp, current_scale));
+	obj->velocity = vmul(obj->velocity, vpowf(ldamp, scale_multiplier()));
+	obj->angular_velocity = vmul(obj->angular_velocity, vpowf(adamp, scale_multiplier()));
 
 	if (vlength2(obj->velocity) < 1e-5f) obj->velocity = vec3i;
 	if (vlength2(obj->angular_velocity) < 1e-5f) obj->angular_velocity = vec3i;
 
-	obj->position = vadd(obj->position, vmul(obj->velocity, current_scale));
+	obj->position = vadd(obj->position, vmul(obj->velocity, scale_multiplier()));
 	quat spin = quat(0.0f, obj->angular_velocity.x, obj->angular_velocity.y, obj->angular_velocity.z);
-	obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(spin, obj->rotation), 0.5f * current_scale)));
+	obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(spin, obj->rotation), 0.5f * scale_multiplier())));
 }
 
 static void sleep_handler(p_object *obj)
 {
-	if (vlength2(obj->velocity) < 3e-4f && vlength2(obj->angular_velocity) < 3e-4f) {
+	if (vlength2(obj->velocity) < 3e-2f && vlength2(obj->angular_velocity) < 3e-2f) {
 		obj->sleep_timer += scale_multiplier();
 		if (obj->sleep_timer < 0.5f) return;
 		obj->is_sleeping = 1;
@@ -158,19 +79,11 @@ static void sleep_handler(p_object *obj)
 	}
 }
 
-void physics_step(void)
+static void physics_handler(void)
 {
-	static float last_physics_time = PHYSICS_INTERVAL;
+	update_nearby();
 
-	if (last_physics_time < PHYSICS_INTERVAL) {
-		last_physics_time += state.dt;
-		return;
-	} else last_physics_time -= PHYSICS_INTERVAL;
-
-	generate_grid();
-	current_scale = scale_multiplier();
-
-	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
+	for (int i = 0; i < UNIQUE_MESHES; ++i) {
 		p_drawer *d = &drawers[i];
 
 		// Apply each handler separately to use updated positions/velocities
@@ -189,9 +102,24 @@ void physics_step(void)
 	}
 }
 
+void physics_step(void)
+{
+	static float last_physics_time = 0.0f;
+	last_physics_time += vmin(state.dt, 0.1f);
+
+	int steps = 0;
+
+	while (last_physics_time >= PHYSICS_INTERVAL && steps < MAX_FRAME_PHYSICS_STEPS) {
+		physics_handler();
+		last_physics_time -= PHYSICS_INTERVAL;
+		++steps;
+	}
+
+	if (steps == MAX_FRAME_PHYSICS_STEPS) last_physics_time = 0.0f;
+}
+
 void physics_init(void)
 {
-	cu_hmap_init(&hash_grid, hash_grid_equivalence, hash_grid_hasher);
 	mglSetUniform(&graphics.objects, &graphics.light_dir, 1, &environment.light_direction);
 	mglSetUniform(&graphics.objects, &graphics.light_col, 1, &environment.light_colour);
 }

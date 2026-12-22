@@ -9,9 +9,10 @@ typedef enum
 } p_direction;
 
 p_camera camera = {
-	.default_speed = 5.0f,
+	.default_speed = 10.0f,
 	.sensitivity = 0.1,
-	.fov = 90.0f * V_RADIANF
+	.position = vec3(-5.0f, 10.0f, 0.0f),
+	.fov = 100.0f * V_RADIANF
 };
 
 void input_init(void)

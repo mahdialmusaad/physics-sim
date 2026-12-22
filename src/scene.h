@@ -4,7 +4,7 @@
 #include "vmath/vmath.h"
 #include "mgl/mgl.h"
 
-#define MAX_OBJECTS_PER_MESH 512
+#define MAX_OBJECTS_PER_MESH 256
 
 typedef struct
 {
@@ -14,7 +14,7 @@ typedef struct
 typedef enum
 {
 	P_CUBE,
-	P_MESH_ID_COUNT
+	UNIQUE_MESHES
 } p_mesh_id;
 
 typedef struct
@@ -47,8 +47,8 @@ typedef struct
 	int n_objects;
 } p_drawer;
 
-extern p_mesh meshes[P_MESH_ID_COUNT];
-extern p_drawer drawers[P_MESH_ID_COUNT];
+extern p_mesh meshes[UNIQUE_MESHES];
+extern p_drawer drawers[UNIQUE_MESHES];
 
 void scene_init(void);
 

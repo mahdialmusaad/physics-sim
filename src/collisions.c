@@ -273,7 +273,7 @@ void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
 	}
 }
 
-void cube_cube_resolution(const p_manifold *manifold, p_object *a, p_object *b)
+void apply_manifold(const p_manifold *manifold, p_object *a, p_object *b)
 {
 	float a_imass = object_imass(a), b_imass = object_imass(b);
 	float sum_imass = a_imass + b_imass;
@@ -342,16 +342,25 @@ void cube_cube_resolution(const p_manifold *manifold, p_object *a, p_object *b)
 	}
 
 	// Apply positional correction to avoid clipping and sinking issues
-	vec3 correction = vmul(normal, (vmaxf(manifold->penetration - 0.01f, 0.0f) / sum_imass) * 0.2f);
+	vec3 correction = vmul(normal, (vmaxf(manifold->penetration - 0.005f, 0.0f) / sum_imass) * 0.2f);
 	if (!a->is_static) a->position = vsub(a->position, vmul(correction, a_imass));
 	if (!b->is_static) b->position = vadd(b->position, vmul(correction, b_imass));
 }
 
-int cube_with_cube(p_object *a, p_object *b)
+typedef void (*p_collision_pfn)(p_manifold *res, const p_object *a, const p_object *b);
+
+p_collision_pfn collision_grid[UNIQUE_MESHES * UNIQUE_MESHES] = {
+	cube_cube_collision
+};
+
+int detect_resolve_collision(p_object *a, p_object *b)
 {
+	p_collision_pfn handler = collision_grid[a->mesh_id * UNIQUE_MESHES + b->mesh_id];
 	p_manifold manifold;
-	cube_cube_collision(&manifold, a, b);
+
+	handler(&manifold, a, b);
 	if (!manifold.any || manifold.count <= 0) return 0;
-	cube_cube_resolution(&manifold, a, b);
+
+	apply_manifold(&manifold, a, b);
 	return 1;
 }

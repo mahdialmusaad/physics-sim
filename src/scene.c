@@ -52,17 +52,17 @@ const p_vertex cube[] = {
 
 #define COUNTOF(a) (sizeof a / sizeof *a)
 
-p_mesh meshes[P_MESH_ID_COUNT] = {
-	{ .vertices = cube, .count = COUNTOF(cube), .mass = 10.0f, .drag = 1.05f, .cross = 1.0f }
+p_mesh meshes[UNIQUE_MESHES] = {
+	{ .vertices = cube, .count = COUNTOF(cube), .mass = 500.0f, .drag = 1.05f, .cross = 1.0f }
 };
 
-p_drawer drawers[P_MESH_ID_COUNT];
+p_drawer drawers[UNIQUE_MESHES];
 
 p_graphical graphics;
 
 void scene_init(void)
 {
-	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
+	for (int i = 0; i < UNIQUE_MESHES; ++i) {
 		p_drawer *d = &drawers[i];
 		d->n_objects = 0;
 
@@ -164,7 +164,7 @@ void scene_update(p_object *obj)
 
 void scene_update_all(void)
 {
-	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
+	for (int i = 0; i < UNIQUE_MESHES; ++i) {
 		p_drawer *d = &drawers[i];
 		for (int o = 0; o < d->n_objects; ++o) scene_update(&d->objects[o]);
 	}
@@ -193,7 +193,7 @@ mat4 object_normal(mat4 model)
 
 void scene_draw(void)
 {
-	for (int i = 0; i < P_MESH_ID_COUNT; ++i) {
+	for (int i = 0; i < UNIQUE_MESHES; ++i) {
 		p_drawer *d = &drawers[i];
 		mglProgramBindBuffer(&graphics.objects, &d->colours, 0, "p_cols");
 		mglProgramBindBuffer(&graphics.objects, &d->matrices, 1, "p_mats");

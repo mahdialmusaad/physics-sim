@@ -7,6 +7,3 @@
 [submodule "vmath"]
 	path = external/vmath
 	url = https://github.com/mahdialmusaad/vmath
-[submodule "cutils"]
-	path = external/cutils
-	url = https://github.com/mahdialmusaad/cutils

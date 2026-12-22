@@ -3,6 +3,6 @@
 
 #include "scene.h"
 
-int cube_with_cube(p_object *a, p_object *b);
+int detect_resolve_collision(p_object *a, p_object *b);
 
 #endif
