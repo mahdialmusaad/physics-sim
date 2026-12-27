@@ -5,13 +5,14 @@
 #include "GLFW/glfw3.h"
 #include "mgl/mgl.h"
 
+#include "helper.h"
+
 typedef struct
 {
 	GLFWwindow *window;
 	int width, height;
 	float aspect, dt;
 	double mx, my;
-
 	int ssbo_supported;
 } p_state;
 
@@ -19,7 +20,6 @@ typedef struct
 {
 	vec3 position;
 	vec3 up, right, front;
-
 	float yaw, pitch, fov;
 	double sensitivity;
 	float speed, default_speed;
@@ -27,7 +27,7 @@ typedef struct
 
 typedef struct
 {
-	mgl_uniform pvmat;
+	mgl_buffer pvmat_ubo;
 	mgl_uniform campos;
 	mgl_uniform light_col;
 	mgl_uniform light_dir;
@@ -38,7 +38,6 @@ typedef struct
 {
 	float timescale;
 	float air_density;
-
 	vec3 gravity;
 	vec3 light_colour;
 	vec3 light_direction;

@@ -1,4 +1,5 @@
 #include "collisions.h"
+#include "nearby.h"
 
 typedef struct
 {
@@ -11,7 +12,7 @@ typedef struct
 	p_contact contacts[32];
 	float penetration;
 	vec3 normal;
-	int count, any;
+	int count;
 } p_manifold;
 
 typedef struct
@@ -136,8 +137,8 @@ static p_segpoints get_closest_segment_points(vec3 p1, vec3 q1, vec3 p2, vec3 q2
 	float a = vdot(d1, d1), e = vdot(d2, d2), f = vdot(d2, r);
 	float s = 0.0f, t = 0.0f;
 	p_segpoints p;
-#define SEGTHRESHOLD 1.0e-6f
 
+#define SEGTHRESHOLD 1.0e-6f
 	if (a <= SEGTHRESHOLD && e <= SEGTHRESHOLD) {
 		p.c1 = p1;
 		p.c2 = p2;
@@ -172,7 +173,7 @@ static p_segpoints get_closest_segment_points(vec3 p1, vec3 q1, vec3 p2, vec3 q2
 	return p;
 }
 
-void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
+static void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
 {
 	p_obb obb_a = extract_obb(a), obb_b = extract_obb(b);
 	vec3 center = vsub(obb_b.center, obb_a.center);
@@ -181,34 +182,29 @@ void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
 	vec3 best = vec3i;
 	int type = -1;
 
-	res->any = 0;
-	res->count = 0;
-
-#define EDGEBIAS 1.02f
 	for (int i = 0; i < 15; ++i) {
 		vec3 test = i < 3 ? obb_a.axes.v[i] : (i < 6 ? obb_b.axes.v[i - 3] : vcross(obb_a.axes.v[(i - 6) / 3], obb_b.axes.v[(i - 6) % 3]));
 		float len = vlength2(test);
-		if (len < 1e-8f) continue;
+		if (i >= 6 && len < 1e-2f) continue;
 
 		vec3 n = vdiv(test, vsqrt(len));
 		float dist = vabs(vdot(center, n));
-		float projA = project_obb(obb_a, n);
-		float projB = project_obb(obb_b, n);
-		float overlap = (projA + projB) - dist;
+		float proj_a = project_obb(obb_a, n);
+		float proj_b = project_obb(obb_b, n);
+		float overlap = (proj_a + proj_b) - dist;
 
 		if (overlap <= 0.0f) return; // No collision (separating axis)
-		if (overlap * (i < 6 ? 1.0f : EDGEBIAS) < min) { // Favour face contacts using bias multiplier
-			min = overlap;
-			best = (vdot(center, n) < 0.0f) ? vnegate(n) : n;
-			type = i;
-		}
+		if ((i < 6 ? overlap : overlap * 1.05f + 0.005f) >= min) continue; // Favour face contacts using bias
+
+		min = overlap;
+		best = (vdot(center, n) < 0.0f) ? vnegate(n) : n;
+		type = i;
 	}
 
-	res->any = 1;
 	res->normal = best;
 	res->penetration = min;
 
-	if (type < 6) { // Logic for face to face/vertex collision
+	if (type < 6) { // Logic for face-to-face/vertex collision
 		int is_a = type < 3;
 		p_obb *ref_obb = is_a ? &obb_a : &obb_b;
 		p_obb *inc_obb = is_a ? &obb_b : &obb_a;
@@ -241,23 +237,24 @@ void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
 		float refoffset = vdot(ref_obb->center, rnormal) + ((float *)&ref_obb->halfext)[refid];
 		for (int i = 0; i < poly.count; ++i) {
 			float sep = vdot(poly.poly[i], rnormal) - refoffset;
-			if (sep > 1.0e-3f) continue;
+			if (sep > 1.0e-2f) continue;
 			res->contacts[res->count].penetration = -sep;
 			res->contacts[res->count++].pos = vsub(poly.poly[i], vmul(rnormal, sep * 0.5f));
 		}
-	} else { // Logic for edge to edge collision
+	} else { // Logic for edge-to-edge collision
 		int edge_id = type - 6, axis_a = edge_id / 3, axis_b = edge_id % 3;
 
+		// Determine the first line's start and end.
 		vec3 point_a = obb_a.center;
 		for (int i = 0; i < 3; ++i) {
 			if (i == axis_a) continue;
 			float sign = (vdot(obb_a.axes.v[i], best) > 0.0f) ? 1.0f : -1.0f;
 			point_a = vadd(point_a, vmul(obb_a.axes.v[i], ((float *)&obb_a.halfext)[i] * sign));
 		}
-
 		vec3 p1 = vsub(point_a, vmul(obb_a.axes.v[axis_a], ((float *)&obb_a.halfext)[axis_a]));
 		vec3 q1 = vadd(point_a, vmul(obb_a.axes.v[axis_a], ((float *)&obb_a.halfext)[axis_a]));
 
+		// Determine the second line's start and end.
 		vec3 point_b = obb_b.center;
 		for (int i = 0; i < 3; ++i) {
 			if (i == axis_b) continue;
@@ -267,21 +264,22 @@ void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
 		vec3 p2 = vsub(point_b, vmul(obb_b.axes.v[axis_b], ((float *)&obb_b.halfext)[axis_b]));
 		vec3 q2 = vadd(point_b, vmul(obb_b.axes.v[axis_b], ((float *)&obb_b.halfext)[axis_b]));
 
+		// For edge-to-edge, the only collision point is the closest point between the two lines segments.
 		p_segpoints points = get_closest_segment_points(p1, q1, p2, q2);
 		res->contacts[res->count].penetration = min;
 		res->contacts[res->count++].pos = vmul(vadd(points.c1, points.c2), 0.5f);
 	}
 }
 
-void apply_manifold(const p_manifold *manifold, p_object *a, p_object *b)
+static void apply_manifold(const p_manifold *manifold, p_object *a, p_object *b)
 {
 	float a_imass = object_imass(a), b_imass = object_imass(b);
 	float sum_imass = a_imass + b_imass;
 
 	mat3 iitensor_a = inverse_inertia_tensor(a, quattomat3(a->rotation)), iitensor_b = inverse_inertia_tensor(b, quattomat3(b->rotation));
 
-	// Different calculations for 'e' value can be used; average picked
-	// so high restitution objects still bounce even on a low r. surface
+	// Different calculations for 'e' value can be used; average used here
+	// so high restitution objects still bounce even on a low restitution surface
 	float e = (a->restitution + b->restitution) * 0.5f;
 	float mu = vsqrt(a->friction * b->friction);
 
@@ -341,10 +339,19 @@ void apply_manifold(const p_manifold *manifold, p_object *a, p_object *b)
 		}
 	}
 
-	// Apply positional correction to avoid clipping and sinking issues
+	// Apply scaled positional correction to avoid clipping and sinking issues
 	vec3 correction = vmul(normal, (vmaxf(manifold->penetration - 0.005f, 0.0f) / sum_imass) * 0.2f);
-	if (!a->is_static) a->position = vsub(a->position, vmul(correction, a_imass));
-	if (!b->is_static) b->position = vadd(b->position, vmul(correction, b_imass));
+
+	if (!a->is_static) {
+		vec3 dif = vnegate(vmul(correction, a_imass));
+		a->position = vadd(a->position, dif);
+		bvh_update_object(a, dif);
+	}
+	if (!b->is_static) {
+		vec3 dif = vmul(correction, b_imass);
+		b->position = vadd(b->position, dif);
+		bvh_update_object(b, dif);
+	}
 }
 
 typedef void (*p_collision_pfn)(p_manifold *res, const p_object *a, const p_object *b);
@@ -358,8 +365,12 @@ int detect_resolve_collision(p_object *a, p_object *b)
 	p_collision_pfn handler = collision_grid[a->mesh_id * UNIQUE_MESHES + b->mesh_id];
 	p_manifold manifold;
 
+	manifold.penetration = 0.0f;
+	manifold.normal = vec3i;
+	manifold.count = 0;
+
 	handler(&manifold, a, b);
-	if (!manifold.any || manifold.count <= 0) return 0;
+	if (manifold.count <= 0) return 0;
 
 	apply_manifold(&manifold, a, b);
 	return 1;

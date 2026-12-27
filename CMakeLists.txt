@@ -23,6 +23,7 @@ add_executable(app
 	src/input.c
 	src/scene.c
 	src/nearby.c
+	src/custom.c
 	src/physics.c
 	src/collisions.c
 )

@@ -4,7 +4,11 @@
 #include "vmath/vmath.h"
 #include "mgl/mgl.h"
 
+#include "helper.h"
+
 #define MAX_OBJECTS_PER_MESH 256
+#define DEFAULT_RESTITUTION 0.2f
+#define DEFAULT_FRICTION 0.8f
 
 typedef struct
 {
@@ -33,7 +37,7 @@ typedef struct
 	vec3 velocity, angular_velocity;
 	vec3 color;
 	float restitution, friction, sleep_timer;
-	int cellc, index, mesh_id;
+	int cellc, index, mesh_id, bvh_id;
 	int is_static, is_touching, is_sleeping;
 } p_object;
 
@@ -51,12 +55,15 @@ extern p_mesh meshes[UNIQUE_MESHES];
 extern p_drawer drawers[UNIQUE_MESHES];
 
 void scene_init(void);
+void setcol(p_object *obj, vec3 col);
 
 p_object *scene_add(p_mesh_id type);
-void scene_update(p_object *obj);
-void scene_update_all(void);
 mat4 object_model(const p_object *obj);
 mat4 object_normal(mat4 model);
 void scene_draw(void);
+void scene_deinit(void);
+
+void scene_debug_line(vec3 p1, vec3 c1, vec3 p2, vec3 c2);
+void scene_debug_cube(vec3 min, vec3 max, vec3 col);
 
 #endif
