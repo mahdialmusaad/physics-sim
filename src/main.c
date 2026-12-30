@@ -1,19 +1,9 @@
+#include "collisions.h"
 #include "physics.h"
 #include "custom.h"
 #include "nearby.h"
-#include "state.h"
 #include "input.h"
 #include "scene.h"
-
-#define INIT_WIDTH 1280
-#define INIT_HEIGHT 720
-#define EXITFAIL(str) do { fprintf(stderr, str); exit(EXIT_FAILURE); } while (0)
-
-p_state state = {
-	.width = INIT_WIDTH,
-	.height = INIT_HEIGHT,
-	.aspect = (float)INIT_WIDTH / (float)INIT_HEIGHT
-};
 
 static void error_callback(int id, const char *description_string) { fprintf(stderr, "ERROR %d: %s\n", id, description_string); }
 static void framebuffer_callback(GLFWwindow *window, int width, int height)
@@ -29,22 +19,22 @@ static void mouse_move_callback(GLFWwindow *window, double mx, double my)
 	UNUSED_VARIABLE(window);
 	static int first_ignore = 1;
 
-	/* The first mouse movement will be large compared to the initial 0.0, so
-	   only store it instead of moving by the difference. */
+	// The first mouse movement will be large compared to the initial 0.0, so
+	// only store it instead of moving by the difference.
 	double dx = 0.0, dy = 0.0;
 	if (!first_ignore) {
-		dx = mx - state.mx;
-		dy = state.my - my;
+		dx = mx - state.mouse_x;
+		dy = state.mouse_y - my;
 	} else first_ignore = 0;
 
-	state.mx = mx;
-	state.my = my;
+	state.mouse_x = mx;
+	state.mouse_y = my;
 	mouse_move_handler(dx, dy);
 }
 static void mouse_click_callback(GLFWwindow *window, int button, int action, int mods)
 {
-	// For later use.
 	UNUSED_VARIABLE(window); UNUSED_VARIABLE(button); UNUSED_VARIABLE(action); UNUSED_VARIABLE(mods);
+	glfwSetInputMode(state.window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 }
 static void key_callback(GLFWwindow *window, int key, int scancode, int action, int mods)
 {
@@ -75,29 +65,26 @@ int main(void)
 	glfwMakeContextCurrent(state.window);
 
 	// Set event callbacks for input and window events
-	glfwSetFramebufferSizeCallback(state.window, framebuffer_callback);
-	glfwSetCursorPosCallback(state.window, mouse_move_callback);
-	glfwSetMouseButtonCallback(state.window, mouse_click_callback);
-	glfwSetKeyCallback(state.window, key_callback);
 	glfwSetInputMode(state.window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+	glfwSetFramebufferSizeCallback(state.window, framebuffer_callback);
+	glfwSetMouseButtonCallback(state.window, mouse_click_callback);
+	glfwSetCursorPosCallback(state.window, mouse_move_callback);
+	glfwSetKeyCallback(state.window, key_callback);
 
 	// Load OpenGL function pointers using mgl
 	if (!mglInit(glfwGetProcAddress, MGL_INIT_HIGHEST)) EXITFAIL("Failed to load OpenGL function pointers");
-	state.ssbo_supported = mglValue(MGL_VALUE_MAX_SSBOS) != 0;
+
+	// Initialize variables across different files.
+	debug_init();
+	bvh_init();
+	scene_init();
+	custom_init();
 
 	printf("OpenGL %s\nRenderer: %s\n", mglString(MGL_STRING_VERSION), mglString(MGL_STRING_RENDERER));
 
 	mglFeature(MGL_DEPTH_LESS); // Enable depth testing so objects behind others don't get rendered on top
-	mglFeature(MGL_CULL_BACK_CW); // Cull back faces (those inside objects) since we don't see those anyways
-	mglColor(MGL_COLOR_CLEAR, 0.2f, 0.2f, 0.2f, 1.0f); // Background/'clear' color
-
-	// Initialize variables across different files.
-	bvh_init();
-	scene_init();
-	input_init();
-	physics_init();
-
-	custom_begin(); // Call user init function (e.g. create starting objects).
+	mglFeature(MGL_CULL_BACK_CW); // Cull back faces (those inside objects) since we don't see those normally
+	mglColor(MGL_COLOR_CLEAR, 0.2f, 0.2f, 0.2f, 1.0f); // Background ('clear') color
 
 	double current_time = glfwGetTime() - PHYSICS_INTERVAL, last_time;
 	while (!glfwWindowShouldClose(state.window)) {
@@ -116,7 +103,9 @@ int main(void)
 	}
 
 	// Destroying OpenGL buffers and such is not strictly needed as the program is already
-	// terminating, but do so as an example. Same for the BVH, it is not used afterwards.
+	// terminating, but do so for good practice. Same for the BVH - it is not used afterwards.
+	debug_deinit();
+	collision_deinit();
 	scene_deinit();
 	bvh_deinit();
 

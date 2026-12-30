@@ -1,69 +1,24 @@
 #include "collisions.h"
+#include "physics.h"
 #include "nearby.h"
 
-typedef struct
-{
-	vec3 pos;
-	float penetration;
-} p_contact;
+typedef void (*p_collision_pfn)(p_manifold *manifold, const p_object *a, const p_object *b);
+typedef struct { vec3 poly[32]; int count; } p_fverts;
+typedef struct { vec3 c1, c2; } p_segpoints;
 
-typedef struct
-{
-	p_contact contacts[32];
-	float penetration;
-	vec3 normal;
-	int count;
-} p_manifold;
+static p_collision_pair *collision_pairs;
+static p_collision_pair *cpairs_a, *cpairs_b;
+static int pair_capacity;
+int previous_pair_count;
 
-typedef struct
-{
-	mat3 axes;
-	vec3 center;
-	vec3 halfext;
-} p_obb;
-
-typedef struct
-{
-	vec3 poly[32];
-	int count;
-} p_fverts;
-
-typedef struct
-{
-	vec3 c1, c2;
-} p_segpoints;
-
-// Treat static objects as having infinite mass, and the inverse as 0
-static float object_mass(const p_object *obj) { if (obj->is_static) return INFINITY; else return meshes[obj->mesh_id].mass; }
-static float object_imass(const p_object *obj) { if (obj->is_static) return 0.0f; else return 1.0f / meshes[obj->mesh_id].mass; }
-
-static vec3 object_halfext(const p_object *obj) { return vmul(vabs(obj->scale), 0.5f); }
-static mat3 inverse_inertia_tensor(const p_object *obj, mat3 rot)
-{
-	if (obj->is_static) return mat3(0.0f);
-	float mass = object_mass(obj), x2 = obj->scale.x * obj->scale.x, y2 = obj->scale.y * obj->scale.y, z2 = obj->scale.z * obj->scale.z;
-	mat3 local = mat3(0.0f);
-	local.m[0][0] = 12.0f / (mass * (y2 + z2));
-	local.m[1][1] = 12.0f / (mass * (x2 + z2));
-	local.m[2][2] = 12.0f / (mass * (x2 + y2));
-	return vmul(vmul(rot, local), vtranspose(rot));
-}
-
-static p_obb extract_obb(const p_object *obj)
-{
-	p_obb res;
-	res.axes = quattomat3(obj->rotation);
-	res.center = obj->position;
-	res.halfext = object_halfext(obj);
-	return res;
-}
+void collision_deinit(void) { free(cpairs_a); free(cpairs_b); pair_capacity = 0; }
 
 static float project_obb(p_obb obb, vec3 axis)
 {
 	return obb.halfext.x * vabs(vdot(obb.axes.v[0], axis)) + obb.halfext.y * vabs(vdot(obb.axes.v[1], axis)) + obb.halfext.z * vabs(vdot(obb.axes.v[2], axis));
 }
 
-static void get_face_vertices(p_fverts *r, p_obb *obb, int ind, float sign)
+static void get_face_vertices(p_fverts *r, const p_obb *obb, int ind, float sign)
 {
 	int u = (ind + 1) % 3, v = (ind + 2) % 3;
 	vec3 center = vadd(obb->center, vmul(obb->axes.v[ind], ((float *)&obb->halfext)[ind] * sign));
@@ -84,9 +39,9 @@ static void get_face_vertices(p_fverts *r, p_obb *obb, int ind, float sign)
 	r->count = 4;
 }
 
-static void get_incident_face(p_fverts *r, p_obb *obb, vec3 normal)
+static void get_incident_face(p_fverts *r, const p_obb *obb, vec3 normal)
 {
-	float min = INFINITY;
+	float min = P_MAXF;
 	float sign = 0.0f;
 	int axis = 0;
 
@@ -96,7 +51,8 @@ static void get_incident_face(p_fverts *r, p_obb *obb, vec3 normal)
 			min = d;
 			axis = i;
 			sign = 1.0f;
-		} else if (-d < min) {
+		}
+		if (-d < min) {
 			min = -d;
 			axis = i;
 			sign = -1.0f;
@@ -115,20 +71,25 @@ static void polygon_plane_clip(p_fverts *r, vec3 normal, float offset)
 	vec3 back = r->poly[r->count - 1];
 	float backdist = vdot(normal, back) - offset;
 
+#define CLIP_THRESHOLD 1.0e-5f
 	for (int i = 0; i < r->count; ++i) {
 		vec3 current = r->poly[i];
 		float dist = vdot(normal, current) - offset;
-		if (dist <= 0.0f) {
-			if (backdist > 0.0f) res.poly[res.count++] = vadd(back, vmul(vsub(current, back), backdist / (backdist - dist)));
+
+		if (dist > CLIP_THRESHOLD) {
+			// Outside plane -> add intersection if back is inside (do not add outside)
+			if (backdist < -CLIP_THRESHOLD) res.poly[res.count++] = vadd(back, vmul(vsub(current, back), backdist / (backdist - dist)));
+		} else if (dist < -CLIP_THRESHOLD) {
+			// Inside plane -> add intersection if back is outside
+			if (backdist > CLIP_THRESHOLD) res.poly[res.count++] = vadd(back, vmul(vsub(current, back), backdist / (backdist - dist)));
 			res.poly[res.count++] = current;
-		} else if (backdist <= 0.0f) res.poly[res.count++] = vadd(back, vmul(vsub(current, back), backdist / (backdist - dist)));
+		} else res.poly[res.count++] = current; // On plane, so always add. No intersection to check.
 
 		back = current;
 		backdist = dist;
 	}
 
-	for (int i = 0; i < res.count; ++i) r->poly[i] = res.poly[i];
-	r->count = res.count;
+	memcpy(r, &res, sizeof res);
 }
 
 static p_segpoints get_closest_segment_points(vec3 p1, vec3 q1, vec3 p2, vec3 q2)
@@ -138,17 +99,17 @@ static p_segpoints get_closest_segment_points(vec3 p1, vec3 q1, vec3 p2, vec3 q2
 	float s = 0.0f, t = 0.0f;
 	p_segpoints p;
 
-#define SEGTHRESHOLD 1.0e-6f
-	if (a <= SEGTHRESHOLD && e <= SEGTHRESHOLD) {
+#define SEGMENT_THRESHOLD 1.0e-6f
+	if (a <= SEGMENT_THRESHOLD && e <= SEGMENT_THRESHOLD) {
 		p.c1 = p1;
 		p.c2 = p2;
 		return p;
-	} else if (a < SEGTHRESHOLD) {
+	} else if (a < SEGMENT_THRESHOLD) {
 		s = 0.0f;
 		t = vclamp(f / e, 0.0f, 1.0f);
 	} else {
 		float c = vdot(d1, r);
-		if (e <= SEGTHRESHOLD) {
+		if (e <= SEGMENT_THRESHOLD) {
 			t = 0.0f;
 			s = vclamp(-c / a, 0.0f, 1.0f);
 		} else {
@@ -173,41 +134,107 @@ static p_segpoints get_closest_segment_points(vec3 p1, vec3 q1, vec3 p2, vec3 q2
 	return p;
 }
 
-static void cube_cube_collision(p_manifold *res, const p_object *a, const p_object *b)
+static void prune_manifold_contacts(p_manifold *manifold)
 {
-	p_obb obb_a = extract_obb(a), obb_b = extract_obb(b);
-	vec3 center = vsub(obb_b.center, obb_a.center);
+	if (manifold->count <= 4) return;
+	int best_ids[4] = { -1, -1, -1, -1 };
 
-	float min = INFINITY;
+	// Contact point 0 has the largest penetration value.
+	float max_penetration = P_MINF;
+	for (int i = 0; i < manifold->count; ++i) {
+		if (manifold->contacts[i].penetration <= max_penetration) continue;
+		max_penetration = manifold->contacts[i].penetration;
+		best_ids[0] = i;
+	}
+
+	// Contact point 1 is furthest from 0.
+	float max_distance = P_MINF;
+	for (int i = 0; i < manifold->count; ++i) {
+		if (i == best_ids[0]) continue;
+		float dist = vlength2(vsub(manifold->contacts[i].pos, manifold->contacts[best_ids[0]].pos));
+		if (dist <= max_distance) continue;
+		max_distance = dist;
+		best_ids[1] = i;
+	}
+
+	// Contact point 2 creates the largest triangle (area) with 0 and 1.
+	vec3 base_edge = vsub(manifold->contacts[best_ids[1]].pos, manifold->contacts[best_ids[0]].pos);
+	vec3 point_edge;
+	float max_area = P_MINF;
+	for (int i = 0; i < manifold->count; ++i) {
+		if (i == best_ids[0] || i == best_ids[1]) continue;
+		vec3 new_edge = vsub(manifold->contacts[i].pos, manifold->contacts[best_ids[0]].pos);
+		// Get area with cross product
+		float area = vlength2(vcross(base_edge, new_edge));
+		if (area <= max_area) continue;
+		max_area = area;
+		best_ids[2] = i;
+		point_edge = new_edge;
+	}
+
+	// Contact point 3 is furthest outside the triangle created by 0, 1 and 2.
+	vec3 tnorm = vcross(base_edge, point_edge);
+	vec3 edge0 = vcross(tnorm, base_edge);
+	vec3 edge1 = vcross(tnorm, vsub(manifold->contacts[best_ids[2]].pos, manifold->contacts[best_ids[1]].pos));
+	vec3 edge2 = vcross(tnorm, vsub(manifold->contacts[best_ids[0]].pos, manifold->contacts[best_ids[2]].pos));
+
+	float max_tri_dist = P_MINF;
+	for (int i = 0; i < manifold->count; ++i) {
+		if (i == best_ids[0] || i == best_ids[1] || i == best_ids[2]) continue;
+		vec3 p = manifold->contacts[i].pos;
+		float d0 = vdot(vsub(p, manifold->contacts[best_ids[0]].pos), edge0);
+		float d1 = vdot(vsub(p, manifold->contacts[best_ids[1]].pos), edge1);
+		float d2 = vdot(vsub(p, manifold->contacts[best_ids[2]].pos), edge2);
+		// Use largest distance found
+		float tri_max_dist = vmax(vabs(d0), vmax(vabs(d1), vabs(d2)));
+		if (tri_max_dist <= max_tri_dist) continue;
+		max_tri_dist = tri_max_dist;
+		best_ids[3] = i;
+	}
+
+	// Move contacts to start and set count
+	p_contact best[4];
+	for (int i = 0; i < 4; ++i) best[i] = manifold->contacts[best_ids[i]];
+	memcpy(manifold->contacts, best, sizeof best);
+	manifold->count = 4;
+}
+
+static void cube_cube_collision(p_manifold *manifold, const p_object *a, const p_object *b)
+{
+	vec3 center = vsub(b->obb.center, a->obb.center);
+
+	float min = P_MAXF;
 	vec3 best = vec3i;
 	int type = -1;
 
+	manifold->count = 0;
+
 	for (int i = 0; i < 15; ++i) {
-		vec3 test = i < 3 ? obb_a.axes.v[i] : (i < 6 ? obb_b.axes.v[i - 3] : vcross(obb_a.axes.v[(i - 6) / 3], obb_b.axes.v[(i - 6) % 3]));
+		vec3 test = i < 3 ? a->obb.axes.v[i] : (i < 6 ? b->obb.axes.v[i - 3] : vcross(a->obb.axes.v[(i - 6) / 3], b->obb.axes.v[(i - 6) % 3]));
 		float len = vlength2(test);
 		if (i >= 6 && len < 1e-2f) continue;
 
 		vec3 n = vdiv(test, vsqrt(len));
 		float dist = vabs(vdot(center, n));
-		float proj_a = project_obb(obb_a, n);
-		float proj_b = project_obb(obb_b, n);
+		float proj_a = project_obb(a->obb, n);
+		float proj_b = project_obb(b->obb, n);
 		float overlap = (proj_a + proj_b) - dist;
 
 		if (overlap <= 0.0f) return; // No collision (separating axis)
-		if ((i < 6 ? overlap : overlap * 1.05f + 0.005f) >= min) continue; // Favour face contacts using bias
+		if ((i < 6 ? overlap : (overlap * 1.05f + 0.005f)) >= min) continue; // Favour face contacts using bias
 
 		min = overlap;
 		best = (vdot(center, n) < 0.0f) ? vnegate(n) : n;
 		type = i;
 	}
 
-	res->normal = best;
-	res->penetration = min;
+	manifold->normal = best;
+	manifold->penetration = min;
 
 	if (type < 6) { // Logic for face-to-face/vertex collision
 		int is_a = type < 3;
-		p_obb *ref_obb = is_a ? &obb_a : &obb_b;
-		p_obb *inc_obb = is_a ? &obb_b : &obb_a;
+		const p_obb *ref_obb = is_a ? &a->obb : &b->obb;
+		const p_obb *inc_obb = is_a ? &b->obb : &a->obb;
 		int refid = is_a ? type : type - 3;
 		vec3 rnormal = is_a ? best : vnegate(best);
 
@@ -237,141 +264,280 @@ static void cube_cube_collision(p_manifold *res, const p_object *a, const p_obje
 		float refoffset = vdot(ref_obb->center, rnormal) + ((float *)&ref_obb->halfext)[refid];
 		for (int i = 0; i < poly.count; ++i) {
 			float sep = vdot(poly.poly[i], rnormal) - refoffset;
-			if (sep > 1.0e-2f) continue;
-			res->contacts[res->count].penetration = -sep;
-			res->contacts[res->count++].pos = vsub(poly.poly[i], vmul(rnormal, sep * 0.5f));
+			if (sep > 1.0e-3f) continue;
+			manifold->contacts[manifold->count].penetration = -sep;
+			manifold->contacts[manifold->count++].pos = vsub(poly.poly[i], vmul(rnormal, sep * 0.5f));
+			if (manifold->count >= MAX_CONTACTS) break;
 		}
+
+		// Since there are multiple points, for performance determine the 4 best points
+		// to resolve collisions on (max penetration, furthest, max tri area, max tri dist).
+		// This will also have an effect of ignoring contacts that are essentially duplicates.
+		prune_manifold_contacts(manifold);
 	} else { // Logic for edge-to-edge collision
 		int edge_id = type - 6, axis_a = edge_id / 3, axis_b = edge_id % 3;
 
 		// Determine the first line's start and end.
-		vec3 point_a = obb_a.center;
+		vec3 point_a = a->obb.center;
 		for (int i = 0; i < 3; ++i) {
 			if (i == axis_a) continue;
-			float sign = (vdot(obb_a.axes.v[i], best) > 0.0f) ? 1.0f : -1.0f;
-			point_a = vadd(point_a, vmul(obb_a.axes.v[i], ((float *)&obb_a.halfext)[i] * sign));
+			float sign = (vdot(a->obb.axes.v[i], best) > 0.0f) ? 1.0f : -1.0f;
+			point_a = vadd(point_a, vmul(a->obb.axes.v[i], ((float *)&a->obb.halfext)[i] * sign));
 		}
-		vec3 p1 = vsub(point_a, vmul(obb_a.axes.v[axis_a], ((float *)&obb_a.halfext)[axis_a]));
-		vec3 q1 = vadd(point_a, vmul(obb_a.axes.v[axis_a], ((float *)&obb_a.halfext)[axis_a]));
+		vec3 p1 = vsub(point_a, vmul(a->obb.axes.v[axis_a], ((float *)&a->obb.halfext)[axis_a]));
+		vec3 q1 = vadd(point_a, vmul(a->obb.axes.v[axis_a], ((float *)&a->obb.halfext)[axis_a]));
 
 		// Determine the second line's start and end.
-		vec3 point_b = obb_b.center;
+		vec3 point_b = b->obb.center;
 		for (int i = 0; i < 3; ++i) {
 			if (i == axis_b) continue;
-			float sign = (vdot(obb_b.axes.v[i], vnegate(best)) > 0.0f) ? 1.0f : -1.0f;
-			point_b = vadd(point_b, vmul(obb_b.axes.v[i], ((float *)&obb_b.halfext)[i] * sign));
+			float sign = (vdot(b->obb.axes.v[i], vnegate(best)) > 0.0f) ? 1.0f : -1.0f;
+			point_b = vadd(point_b, vmul(b->obb.axes.v[i], ((float *)&b->obb.halfext)[i] * sign));
 		}
-		vec3 p2 = vsub(point_b, vmul(obb_b.axes.v[axis_b], ((float *)&obb_b.halfext)[axis_b]));
-		vec3 q2 = vadd(point_b, vmul(obb_b.axes.v[axis_b], ((float *)&obb_b.halfext)[axis_b]));
+		vec3 p2 = vsub(point_b, vmul(b->obb.axes.v[axis_b], ((float *)&b->obb.halfext)[axis_b]));
+		vec3 q2 = vadd(point_b, vmul(b->obb.axes.v[axis_b], ((float *)&b->obb.halfext)[axis_b]));
 
 		// For edge-to-edge, the only collision point is the closest point between the two lines segments.
 		p_segpoints points = get_closest_segment_points(p1, q1, p2, q2);
-		res->contacts[res->count].penetration = min;
-		res->contacts[res->count++].pos = vmul(vadd(points.c1, points.c2), 0.5f);
+		manifold->contacts[manifold->count].penetration = min;
+		manifold->contacts[manifold->count++].pos = vmul(vadd(points.c1, points.c2), 0.5f);
+	}
+
+	// Get local contact points for warm start checking
+	for (int i = 0; i < manifold->count; ++i) {
+		p_contact *contact = &manifold->contacts[i];
+
+		vec3 rel_a = vsub(contact->pos, a->obb.center);
+		contact->local_a.x = vdot(rel_a, a->obb.axes.v[0]);
+		contact->local_a.y = vdot(rel_a, a->obb.axes.v[1]);
+		contact->local_a.z = vdot(rel_a, a->obb.axes.v[2]);
+
+		vec3 rel_b = vsub(contact->pos, b->obb.center);
+		contact->local_b.x = vdot(rel_b, b->obb.axes.v[0]);
+		contact->local_b.y = vdot(rel_b, b->obb.axes.v[1]);
+		contact->local_b.z = vdot(rel_b, b->obb.axes.v[2]);
 	}
 }
 
-static void apply_manifold(const p_manifold *manifold, p_object *a, p_object *b)
+static p_collision_pair *warm_start_locate_previous(p_collision_pair *pair)
 {
-	float a_imass = object_imass(a), b_imass = object_imass(b);
-	float sum_imass = a_imass + b_imass;
+	p_collision_pair *previous_pair = collision_pairs == cpairs_a ? cpairs_b : cpairs_a;
 
-	mat3 iitensor_a = inverse_inertia_tensor(a, quattomat3(a->rotation)), iitensor_b = inverse_inertia_tensor(b, quattomat3(b->rotation));
+	// We already know where object A's pairs start in the global pair list for the past frame,
+	// so skip looping thru all the previous pairs.
+	for (int i = (int)pair->a->pair_index; i < previous_pair_count; ++i) {
+		if (previous_pair[i].a == pair->a && previous_pair[i].b == pair->b) return &previous_pair[i];
+	}
 
-	// Different calculations for 'e' value can be used; average used here
-	// so high restitution objects still bounce even on a low restitution surface
-	float e = (a->restitution + b->restitution) * 0.5f;
-	float mu = vsqrt(a->friction * b->friction);
+	// The given pair is newly created - it did not exist on the previous physics step.
+	return NULL;
+}
 
-	vec3 normal = manifold->normal;
-	float contact_scale = 1.0f / (float)manifold->count;
+static void warm_start_handler(p_collision_pair *current_pair)
+{
+	// New pairs start with empty impulse and tangent.
+	const p_collision_pair *previous_pair = warm_start_locate_previous(current_pair);
+	if (!previous_pair) {
+		memset(current_pair->manifold.j_acc, 0, sizeof current_pair->manifold.j_acc);
+		memset(current_pair->manifold.jt1_acc, 0, sizeof current_pair->manifold.jt1_acc);
+		memset(current_pair->manifold.jt2_acc, 0, sizeof current_pair->manifold.jt2_acc);
+		return;
+	}
 
-	for (int i = 0; i < 4; ++i) for (int c = 0; c < manifold->count; ++c) {
-		vec3 r_a = vsub(manifold->contacts[c].pos, a->position), r_b = vsub(manifold->contacts[c].pos, b->position);
+	p_manifold *curr = &current_pair->manifold;
+	const p_manifold *prev = &previous_pair->manifold;
 
-		vec3 vel_a = vadd(a->velocity, vcross(a->angular_velocity, r_a));
-		vec3 vel_b = vadd(b->velocity, vcross(b->angular_velocity, r_b));
-		vec3 relative_vel = vsub(vel_b, vel_a);
+	unsigned char used[MAX_CONTACTS];
+	memset(used, 0, sizeof used);
 
-		// Already separating, no need to resolve
-		float vel_intensity = vdot(relative_vel, normal);
-		if (vel_intensity > 0.0f) continue;
+	// Check for any equivalent contacts from previous step and set impulses to damped if so.
+	for (int i = 0; i < curr->count; ++i) {
+	#define WSTART_PERSISTENCE_THRESHOLD (0.02f * 0.02f)
+	        float best_dist_sq = WSTART_PERSISTENCE_THRESHOLD;
+		int best_j = -1;
 
-		// Combine properties for final impulse calculation
+	        for (int j = 0; j < prev->count; ++j) {
+			if (used[j]) continue;
+			float max_dist = vmax(vlength2(vsub(curr->contacts[i].local_a, prev->contacts[j].local_a)), vlength2(vsub(curr->contacts[i].local_b, prev->contacts[j].local_b)));
+			if (max_dist >= best_dist_sq) continue;
+			best_dist_sq = max_dist;
+			best_j = j;
+	        }
 
-		vec3 ra_normal = vcross(r_a, normal), rb_normal = vcross(r_b, normal);
-		float ang_factor = vdot(normal, vadd(vcross(vmul(iitensor_a, ra_normal), r_a), vcross(vmul(iitensor_b, rb_normal), r_b)));
+		if (best_j != -1) {
+			curr->j_acc[i]  = prev->j_acc[best_j] * 0.9f;
+			curr->jt1_acc[i] = prev->jt1_acc[best_j] * 0.9f;
+			curr->jt2_acc[i] = prev->jt2_acc[best_j] * 0.9f;
+			used[best_j] = 1;
+		} else curr->j_acc[i] = curr->jt1_acc[i] = curr->jt2_acc[i] = 0.0f;
+	}
 
-		float j = (-(1.0f + e) * vel_intensity / (sum_imass + ang_factor));
-		j = vmax(j * contact_scale, 0.0f);
-		vec3 impulse = vmul(normal, j);
+	p_object *a = current_pair->a, *b = current_pair->b;
 
-		// Apply impulse
-		a->velocity = vsub(a->velocity, vmul(impulse, a_imass));
-		b->velocity = vadd(b->velocity, vmul(impulse, b_imass));
+	// Apply cached impulse directly
+	for (int c = 0; c < curr->count; ++c) {
+	        vec3 r_a = vsub(curr->contacts[c].pos, a->obb.center);
+	        vec3 r_b = vsub(curr->contacts[c].pos, b->obb.center);
 
-		a->angular_velocity = vsub(a->angular_velocity, vmul(iitensor_a, vcross(r_a, impulse)));
-		b->angular_velocity = vadd(b->angular_velocity, vmul(iitensor_b, vcross(r_b, impulse)));
+	        // Reconstruct damped impulse vector from last step
+	        vec3 impulse = vadd(vadd(vmul(curr->normal, curr->j_acc[c]), vmul(curr->t1, curr->jt1_acc[c])), vmul(curr->t2, curr->jt2_acc[c]));
 
-		// Recalculate relative velocity for friction calculations
-		vel_a = vadd(a->velocity, vcross(a->angular_velocity, r_a));
-		vel_b = vadd(b->velocity, vcross(b->angular_velocity, r_b));
-		relative_vel = vsub(vel_b, vel_a);
+	        if (!a->is_static) {
+			a->velocity = vsub(a->velocity, vmul(impulse, a->imass));
+			a->angular_velocity = vsub(a->angular_velocity, vmul(a->iitensor, vcross(r_a, impulse)));
+	        }
+	        if (!b->is_static) {
+			b->velocity = vadd(b->velocity, vmul(impulse, b->imass));
+			b->angular_velocity = vadd(b->angular_velocity, vmul(b->iitensor, vcross(r_b, impulse)));
+	        }
+    }
+}
 
-		// Check if friction contribution is significant enough
-		vec3 tangent = vsub(relative_vel, vmul(normal, vdot(relative_vel, normal)));
-		if (vlength2(tangent) > 1e-6f) {
-			tangent = vnormalize(tangent);
-			vec3 ra_tangent = vcross(r_a, tangent);
-			vec3 rb_tangent = vcross(r_b, tangent);
+static int detect_narrow_collision(p_collision_pair *pair)
+{
+	// Grid of function pointers used to determine which collision function to call based on what the meshes involved are
+	static const p_collision_pfn collision_grid[MESHES_COUNT * MESHES_COUNT] = {
+		cube_cube_collision
+	};
 
-			ang_factor = vdot(tangent, vadd(vcross(vmul(iitensor_a, ra_tangent), r_a), vcross(vmul(iitensor_b, rb_tangent), r_b)));
-			float jt = -vdot(relative_vel, tangent) / (sum_imass + ang_factor);
-			jt = vclamp(jt, -(j * mu), j * mu);
+	p_object *a = pair->a, *b = pair->b;
+	p_manifold *manifold = &pair->manifold;
 
-			impulse = vmul(tangent, jt);
+	manifold->count = 0;
+	collision_grid[a->mesh * MESHES_COUNT + b->mesh](manifold, a, b);
+	if (!manifold->count) return 0;
 
-			// Apply friction impulse
-			a->velocity = vsub(a->velocity, vmul(impulse, a_imass));
-			b->velocity = vadd(b->velocity, vmul(impulse, b_imass));
-			a->angular_velocity = vsub(a->angular_velocity, vmul(iitensor_a, vcross(r_a, impulse)));
-			b->angular_velocity = vadd(b->angular_velocity, vmul(iitensor_b, vcross(r_b, impulse)));
+#define BASIS_DOMINANT_THRESHOLD 0.57735f
+	manifold->t1 = vabs(manifold->normal.x) > BASIS_DOMINANT_THRESHOLD ? vnormalize(vec3(manifold->normal.y, -manifold->normal.x, 0)) : vnormalize(vec3(0.0f, manifold->normal.z, -manifold->normal.y));
+	manifold->t2 = vcross(manifold->normal, manifold->t1);
+
+	// With warm starting, the previous impulse is used so only correction is applied, making collisions more accurate especially with stacks.
+	// If any contact is unique, it starts with 0 impulse, so the calculated impulse is fully applied.
+	warm_start_handler(pair);
+
+	manifold->e = vmin(a->restitution, b->restitution);
+	manifold->mu = vsqrt(a->friction * b->friction);
+
+	return 1;
+}
+
+static int pair_cmp(const void *pair_a, const void *pair_b)
+{
+	const p_collision_pair *pa = pair_a, *pb = pair_b;
+	return vmin(pb->a->position.y, pb->b->position.y) < vmin(pa->a->position.y, pa->b->position.y);
+}
+
+p_collision_pair *get_collision_pairs(int *count)
+{
+	*count = 0;
+
+	// Swap the collision pair target pointer. This is so we can access
+	// the previous physics step's collision data for warm starting.
+	int use_cpair_a = collision_pairs != cpairs_a;
+	collision_pairs = use_cpair_a ? cpairs_a : cpairs_b;
+
+	for (int i = 0; i < scene.count; ++i) {
+		// Determine nearby objects using scene BVH
+		p_object *obj = &scene.objects[i];
+		if (obj->is_static || obj->is_sleeping || obj->bvh_id == -1) continue;
+
+		int nearby_count;
+		p_object **nearby_list = bvh_get_nearby(obj, &nearby_count);
+
+		// Resize collision pair list if the capacity is too small.
+		// Even if not all nearby objects are added, it is better to have some space left over.
+		int needed = *count + nearby_count;
+		if (pair_capacity < needed) {
+			while (pair_capacity < needed) pair_capacity = vmax(pair_capacity * 2, 32);
+			cpairs_a = realloc(cpairs_a, sizeof *cpairs_a * pair_capacity);
+			cpairs_b = realloc(cpairs_b, sizeof *cpairs_b * pair_capacity);
+			if (!cpairs_a || !cpairs_b) EXITFAIL("Could not allocate collision data");
+			collision_pairs = use_cpair_a ? cpairs_a : cpairs_b;
+		}
+
+		obj->pair_index = (unsigned int)*count;
+
+		// Add all useful pairs to the pairs list
+		for (int j = 0; j < nearby_count; ++j) {
+			p_object *other = nearby_list[j];
+			// Avoid making opposite pairs; only one is needed.
+			// Also using object index guarantees pair order - useful for warm starting check.
+			if (!other->is_sleeping && OBJINDEX(other) >= OBJINDEX(obj)) continue;
+
+			p_collision_pair *pair = &collision_pairs[*count];
+			memset(pair, 0, sizeof *pair);
+			pair->a = obj;
+			pair->b = other;
+
+			// Only increase count if there was an actual collision and set collided state
+			if (!detect_narrow_collision(pair)) continue;
+			obj->is_touching = other->is_touching = 1;
+			++(*count);
 		}
 	}
 
-	// Apply scaled positional correction to avoid clipping and sinking issues
-	vec3 correction = vmul(normal, (vmaxf(manifold->penetration - 0.005f, 0.0f) / sum_imass) * 0.2f);
-
-	if (!a->is_static) {
-		vec3 dif = vnegate(vmul(correction, a_imass));
-		a->position = vadd(a->position, dif);
-		bvh_update_object(a, dif);
-	}
-	if (!b->is_static) {
-		vec3 dif = vmul(correction, b_imass);
-		b->position = vadd(b->position, dif);
-		bvh_update_object(b, dif);
-	}
+	// Sort by height for increased stability across piles
+	qsort(collision_pairs, *count, sizeof *collision_pairs, pair_cmp);
+	return collision_pairs;
 }
 
-typedef void (*p_collision_pfn)(p_manifold *res, const p_object *a, const p_object *b);
-
-p_collision_pfn collision_grid[UNIQUE_MESHES * UNIQUE_MESHES] = {
-	cube_cube_collision
-};
-
-int detect_resolve_collision(p_object *a, p_object *b)
+void resolve_collision(p_collision_pair *pair)
 {
-	p_collision_pfn handler = collision_grid[a->mesh_id * UNIQUE_MESHES + b->mesh_id];
-	p_manifold manifold;
+	p_object *a = pair->a, *b = pair->b;
+	p_manifold *manifold = &pair->manifold;
 
-	manifold.penetration = 0.0f;
-	manifold.normal = vec3i;
-	manifold.count = 0;
+	float a_imass = a->is_static ? 0.0f : a->imass, b_imass = b->is_static ? 0.0f : b->imass;
+	float sum_imass = a_imass + b_imass;
+	if (vequal(sum_imass, 0.0f)) return;
 
-	handler(&manifold, a, b);
-	if (manifold.count <= 0) return 0;
+	for (int c = 0; c < manifold->count; ++c) {
+		vec3 r_a = vsub(manifold->contacts[c].pos, a->position), r_b = vsub(manifold->contacts[c].pos, b->position);
+		vec3 relative_vel = vsub(vadd(b->velocity, vcross(b->angular_velocity, r_b)), vadd(a->velocity, vcross(a->angular_velocity, r_a)));
+		vec3 ra_normal = vcross(r_a, manifold->normal), rb_normal = vcross(r_b, manifold->normal);
+		float ang_factor = vdot(manifold->normal, vadd(vcross(vmul(a->iitensor, ra_normal), r_a), vcross(vmul(b->iitensor, rb_normal), r_b)));
 
-	apply_manifold(&manifold, a, b);
-	return 1;
+	#define CORRECTION_SLOP 0.001f
+	#define BAUMGARTE_FACTOR 0.15f
+		float rj_bias = ((BAUMGARTE_FACTOR * (a->is_static || b->is_static ? 1.0f : 0.5f)) / PHYSICS_INTERVAL) * vmax(manifold->contacts[c].penetration - CORRECTION_SLOP, 0.0f);
+		float vel_intensity = vdot(relative_vel, manifold->normal), ee = vel_intensity > -1.0f ? 0.0f : manifold->e;
+		float rj = (-(1.0f + ee) * vel_intensity + rj_bias) / (sum_imass + ang_factor); // Calculate delta impulse
+		float j_n = vmax(manifold->j_acc[c] + rj, 0.0f);
+		rj = j_n - manifold->j_acc[c]; // Apply only the difference compared to previous iteration.
+		manifold->j_acc[c] = j_n;
+
+		vec3 impulse = vmul(manifold->normal, rj); // Apply delta impulse.
+		if (!a->is_static) {
+			a->velocity = vsub(a->velocity, vmul(impulse, a_imass));
+			a->angular_velocity = vsub(a->angular_velocity, vmul(a->iitensor, vcross(r_a, impulse)));
+		}
+		if (!b->is_static) {
+			b->velocity = vadd(b->velocity, vmul(impulse, b_imass));
+			b->angular_velocity = vadd(b->angular_velocity, vmul(b->iitensor, vcross(r_b, impulse)));
+		}
+
+		float max_friction = manifold->j_acc[c] * manifold->mu;
+	        for (int t = 0; t < 2; ++t) {
+			vec3 tangent = t ? manifold->t2 : manifold->t1, ra_t = vcross(r_a, tangent), rb_t = vcross(r_b, tangent);
+			ang_factor = vdot(tangent, vadd(vcross(vmul(a->iitensor, ra_t), r_a), vcross(vmul(b->iitensor, rb_t), r_b)));
+
+			// Recalculate relative velocity for friction calculations
+			relative_vel = vsub(vadd(b->velocity, vcross(b->angular_velocity, r_b)), vadd(a->velocity, vcross(a->angular_velocity, r_a)));
+
+			float rfj = -vdot(relative_vel, tangent) / (sum_imass + ang_factor);
+			float jt_acc = (t ? manifold->jt2_acc : manifold->jt1_acc)[c];
+			float rfj_new = vclamp(jt_acc + rfj, -max_friction, max_friction);
+			rfj = rfj_new - jt_acc;
+			jt_acc = rfj_new;
+
+			impulse = vmul(tangent, rfj);
+			if (!a->is_static) {
+				a->velocity = vsub(a->velocity, vmul(impulse, a_imass));
+				a->angular_velocity = vsub(a->angular_velocity, vmul(a->iitensor, vcross(r_a, impulse)));
+			}
+			if (!b->is_static) {
+				b->velocity = vadd(b->velocity, vmul(impulse, b_imass));
+				b->angular_velocity = vadd(b->angular_velocity, vmul(b->iitensor, vcross(r_b, impulse)));
+			}
+	        }
+	}
 }

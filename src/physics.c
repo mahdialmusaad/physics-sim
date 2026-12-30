@@ -1,8 +1,9 @@
 #include "collisions.h"
 #include "physics.h"
 #include "nearby.h"
-#include "state.h"
 #include "scene.h"
+
+uint64_t physics_tick;
 
 p_environment environment = {
 	.timescale = 1.0f,
@@ -12,32 +13,84 @@ p_environment environment = {
 	.light_direction = vec3(-0.2f, -1.0f, -0.2f)
 };
 
-static float scale_multiplier(void) { return environment.timescale * PHYSICS_INTERVAL; }
+// Get the AABB of obj - the min and max positions of the cube that would fully encapsulate obj.
+static p_aabb object_aabb(const p_object *obj)
+{
+	mat3 rotmat = quattomat3(obj->rotation);
+	// Cannot simply use half-extents since a rotated cube takes up more space than that.
+	vec3 worldhalf = vmul(mat3v(vabs(rotmat.v[0]), vabs(rotmat.v[1]), vabs(rotmat.v[2])), vmul(vabs(obj->scale), 0.5f));
+	return (p_aabb){ vsub(obj->position, worldhalf), vadd(obj->position, worldhalf) };
+}
+// OBB also needed for collision functions.
+static p_obb object_obb(const p_object *obj)
+{
+	p_obb res;
+	res.axes = quattomat3(obj->rotation);
+	res.center = obj->position;
+	res.halfext = vmul(vabs(obj->scale), 0.5f);
+	return res;
+}
+
+static float object_mass(const p_object *obj) { return obj->is_static ? P_MAXF : meshes[obj->mesh].mass * obj->scale.x * obj->scale.y * obj->scale.z; }
+static float object_imass(const p_object *obj) { return obj->is_static ? 0.0f : 1.0f / object_mass(obj); }
+
+static mat3 inverse_inertia_tensor(const p_object *obj)
+{
+	if (obj->is_static) return mat3(0.0f);
+	float mass = object_mass(obj), x2 = obj->scale.x * obj->scale.x, y2 = obj->scale.y * obj->scale.y, z2 = obj->scale.z * obj->scale.z;
+	mat3 local = mat3(0.0f);
+	local.m[0][0] = 12.0f / (mass * (y2 + z2));
+	local.m[1][1] = 12.0f / (mass * (x2 + z2));
+	local.m[2][2] = 12.0f / (mass * (x2 + y2));
+	mat3 rot = quattomat3(obj->rotation);
+	return vmul(vmul(rot, local), vtranspose(rot));
+}
+
+void object_properties_update(p_object *obj)
+{
+	// Calculate important physics values for later use
+	obj->aabb = object_aabb(obj);
+	obj->obb = object_obb(obj);
+	obj->iitensor = inverse_inertia_tensor(obj);
+	obj->imass = object_imass(obj);
+}
 
 static void integrate_handler(p_object *obj)
 {
-	// Static and sleeping objects do not move, so only update BVH
-	vec3 dif = vec3i;
-	if (obj->is_static || obj->is_sleeping) goto skip_integrate;
+	vec3 previous = obj->position;
 
-	// Reduce velocities over time, even more so if in contact
-	float ldamp = obj->is_touching ? 0.95f : 0.999f, adamp = obj->is_touching ? 0.85f : 0.995f;
-	obj->velocity = vmul(obj->velocity, vpowf(ldamp, scale_multiplier()));
-	obj->angular_velocity = vmul(obj->angular_velocity, vpowf(adamp, scale_multiplier()));
+	// Static and sleeping objects do not move, so do not apply velocity
+	if (!obj->is_static && !obj->is_sleeping) {
+		obj->velocity = vmul(obj->velocity, obj->is_touching ? 0.98f : 0.99f);
+		obj->angular_velocity = vmul(obj->angular_velocity, obj->is_touching ? 0.98f : 0.99f);
+		obj->position = vadd(obj->position, vmul(obj->velocity, PHYSICS_INTERVAL));
+		obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(quatv(0.0f, obj->angular_velocity), obj->rotation), 0.5f * PHYSICS_INTERVAL)));
+	}
 
-	// Set near-zero velocity vectors to zero
-	if (vlength2(obj->velocity) < 1e-5f) obj->velocity = vec3i;
-	if (vlength2(obj->angular_velocity) < 1e-5f) obj->angular_velocity = vec3i;
+	object_properties_update(obj);
+	bvh_update_object(obj, vsub(obj->position, previous));
+}
 
-	// Apply linear and angular velocities
-	dif = vmul(obj->velocity, scale_multiplier());
-	obj->position = vadd(obj->position, dif);
-	quat spin = quat(0.0f, obj->angular_velocity.x, obj->angular_velocity.y, obj->angular_velocity.z);
-	obj->rotation = vnormalize(vadd(obj->rotation, vmul(vmul(spin, obj->rotation), 0.5f * scale_multiplier())));
+static void sleep_handler(p_object *obj)
+{
+	if (obj->is_static) return;
 
-	// Update BVH to account for new bounding box of object
-skip_integrate:
-	bvh_update_object(obj, dif);
+	float current_motion = vlength2(obj->velocity) + vlength2(obj->angular_velocity);
+	float bias = vpow(0.5f, PHYSICS_INTERVAL);
+	obj->motion = vmin(10.0f, obj->motion * bias + (1.0f - bias) * current_motion);
+
+	// Increase sleep timer if the object barely moved.
+	// Objects that are effectively stationary for long enough can ignore integration and other expensive functionality.
+#define SLEEP_VELOCITY_THRESHOLD 5e-4f
+	if (obj->motion < SLEEP_VELOCITY_THRESHOLD) {
+		obj->sleep_timer += PHYSICS_INTERVAL;
+		if (obj->sleep_timer < 0.5f) return;
+		obj->velocity = obj->angular_velocity = vec3i;
+		obj->is_sleeping = 1;
+	} else {
+		obj->sleep_timer = 0.0f;
+		obj->is_sleeping = 0;
+	}
 }
 
 static void gravity_handler(p_object *obj)
@@ -45,97 +98,82 @@ static void gravity_handler(p_object *obj)
 	if (obj->is_static || obj->is_sleeping) return;
 
 	// Add standard gravity
-	obj->velocity = vadd(obj->velocity, vmul(environment.gravity, scale_multiplier()));
+	obj->velocity = vadd(obj->velocity, vmul(environment.gravity, PHYSICS_INTERVAL));
 
-	// TODO: only calc air density after vlen+glen square check
-
+	float vlen2 = vlength2(obj->velocity), glen2 = vlength2(environment.gravity);
+	if (vlen2 <= V_EPSILON || glen2 <= V_EPSILON) return;
 	// Determine current air density from altitude (only decreases from base density when going upwards)
 	float current_air_density = environment.air_density * vpow(1.0f - 2.25577f * 1.0e-5f * vmax(0.0f, obj->position.y), 4.25588f);
-	float vlen = vlength(obj->velocity), glen = vlength(environment.gravity);
-	if (vlen <= V_EPSILON || glen <= V_EPSILON || current_air_density <= V_EPSILON) return;
+	if (current_air_density <= V_EPSILON) return;
+
+	// Get actual length values of velocity and gravity rather than the square
+	float vlen = vsqrt(vlen2), glen = vsqrt(glen2);
 
 	// Determine drag from mesh properties
-	const p_mesh *mesh = &meshes[obj->mesh_id];
+	const p_mesh *mesh = &meshes[obj->mesh];
 	float volume_sc = obj->scale.x * obj->scale.y * obj->scale.z;
 	float terminal = vsqrt((2.0f * mesh->mass * volume_sc * glen) / (current_air_density * mesh->cross * vpow(volume_sc, 2.0f / 3.0f) * mesh->drag));
-	float drag_less = glen * vpow(vlen / terminal, 2.0f), drag_dv = vmin(drag_less * scale_multiplier(), vlen);
+	float drag_less = glen * vpow(vlen / terminal, 2.0f), drag_dv = vmin(drag_less * PHYSICS_INTERVAL, vlen);
 
 	// Reduce previously added velocity for drag
 	obj->velocity = vsub(obj->velocity, vmul(vdiv(obj->velocity, vlen), drag_dv));
-	// TODO: unbalanced air resistance
-}
 
-static void collision_handler(p_object *obj)
-{
-	// Get list of nearby object from BVH search
-	p_nearby nearby;
-	bvh_get_nearby(obj, &nearby);
-	obj->is_touching = 0;
-
-	for (int i = 0; i < nearby.count; ++i) {
-		p_object *other = nearby.objs[i];
-		// If both objects are sleeping/static, collision will never occur or have no impact
-		if (obj->is_sleeping && (other->is_sleeping || other->is_static)) continue;
-
-		// Detect if the objects actually touched and resolve velocities if so
-		if (!detect_resolve_collision(obj, other)) continue;
-		obj->is_touching = 1;
-
-		// Remove 'sleep' state if the object was moved enough
-		if (obj->is_sleeping && !other->is_static) obj->is_sleeping = vlength2(obj->velocity) > 0.01f;
-		if (other->is_sleeping && !obj->is_static) other->is_sleeping = vlength2(other->velocity) > 0.01f;
-	}
-}
-
-static void sleep_handler(p_object *obj)
-{
-	// Increase sleep timer if velocities are small enough
-	if (vlength2(obj->velocity) < 3e-2f && vlength2(obj->angular_velocity) < 3e-2f) {
-		obj->sleep_timer += scale_multiplier();
-		if (obj->sleep_timer < 0.5f) return;
-		// Fully zero out velocities and make object 'sleep'.
-		// This makes it ignore certain physics like static collisions and gravity.
-		obj->is_sleeping = 1;
-		obj->velocity = vec3i;
-		obj->angular_velocity = vec3i;
-	} else {
-		obj->sleep_timer = 0.0f;
-		obj->is_sleeping = 0;
-	}
+	// Miniscule angular velocity offset to "simulate" unbalanced air resistance.
+	// Use sine of position so certain altitudes push in the opposite direction rather than
+	// spiraling the object in one direction.
+	obj->angular_velocity = vadd(obj->angular_velocity, vmul(vec3(environment.gravity.z, environment.gravity.x, environment.gravity.y), vsin(obj->position.y * 1e-3f) * drag_dv));
 }
 
 static void physics_handler(void)
 {
-	for (int i = 0; i < UNIQUE_MESHES; ++i) {
-		p_drawer *d = &drawers[i];
+	++physics_tick;
+	// Run different physics operations on each object.
+	// Each is done separately so they use updated information on all objects.
 
-		// Apply each handler separately to use updated positions/velocities
-		// Integrate first as this updates the BVH, which would account for any external transform changes
-		for (int o = 0; o < d->n_objects; ++o) integrate_handler(&d->objects[o]);
-		for (int o = 0; o < d->n_objects; ++o) sleep_handler(&d->objects[o]);
-		for (int o = 0; o < d->n_objects; ++o) gravity_handler(&d->objects[o]);
-		for (int o = 0; o < d->n_objects; ++o) collision_handler(&d->objects[o]);
+	// Normal object updates.
+	for (int i = 0; i < scene.count; ++i) {
+		p_object *obj = &scene.objects[i];
+		if (obj->bvh_id == -1) continue;
+		obj->is_touching = 0;
+		integrate_handler(obj);
+		sleep_handler(obj);
+		gravity_handler(obj);
+	}
 
-		// Update GPU matrix buffer (2 mats per object - model and normal matrix)
-		mat4 mats[d->n_objects*2];
-		for (int o = 0; o < d->n_objects; ++o) {
-			mats[o * 2] = object_model(&d->objects[o]);
-			mats[o * 2 + 1] = object_normal(mats[o * 2]);
+	int pair_count;
+	p_collision_pair *pairs = get_collision_pairs(&pair_count);
+	// Impulse resolution is run multiple times to approach an accurate result.
+	for (int i = 0; i < IMPULSE_ITERATIONS; ++i) for (int p = 0; p < pair_count; ++p) resolve_collision(&pairs[p]);
+	previous_pair_count = pair_count;
+
+	// Update GPU matrices buffer in batches for efficiency and to avoid large stack usage
+	// (avoid separate GPU command for every object) and check for color changes using hash.
+	mat4 batch[256];
+	for (int i = 0; i < scene.count; ++i) {
+		p_object *obj = &scene.objects[i];
+		if (obj->bvh_id == -1) continue;
+		int batch_index = i & 127;
+
+		batch[batch_index * 2 + 0] = mat4model(obj->position, obj->rotation, obj->scale);
+		batch[batch_index * 2 + 1] = vtranspose(vinverse(batch[batch_index * 2 + 0]));
+		if (batch_index == 127 || i == scene.count - 1) mglBufferDataPartial(&scene.matrices, batch, sizeof batch * (i / 127), sizeof batch);
+
+		size_t col_hash = vhash(obj->color);
+		if (obj->col_hash != col_hash) {
+			obj->col_hash = col_hash;
+			vec4 solidcol = vec4v(obj->color, 1.0f);
+			mglBufferDataPartial(&scene.colors, &solidcol, sizeof solidcol * i, sizeof solidcol);
 		}
-		mglBufferDataPartial(&d->matrices, mats, 0, sizeof mats);
 	}
 }
 
 void physics_step(void)
 {
-	static float last_physics_time = 0.0f;
+#define MAX_FRAME_PHYSICS_STEPS 4
+	static float last_physics_time = PHYSICS_INTERVAL;
+	last_physics_time += vmin(state.dt, 0.1f) * environment.timescale;
 
-	// For dt ~= 0, we can just skip.
-	if (vequal(state.dt, 0.0f)) return;
-	last_physics_time += vmin(state.dt, 0.1f);
-
-	// Accumulate deterministic physics steps
-	// Limit number of steps to stop spiraling FPS downwards
+	// Accumulate a limited amount of deterministic physics steps
 	int steps = 0;
 	while (last_physics_time >= PHYSICS_INTERVAL && steps < MAX_FRAME_PHYSICS_STEPS) {
 		physics_handler();
@@ -144,10 +182,4 @@ void physics_step(void)
 	}
 
 	if (steps == MAX_FRAME_PHYSICS_STEPS) last_physics_time = 0.0f;
-}
-
-void physics_init(void)
-{
-	mglSetUniform(&graphics.objects, &graphics.light_dir, 1, &environment.light_direction);
-	mglSetUniform(&graphics.objects, &graphics.light_col, 1, &environment.light_colour);
 }

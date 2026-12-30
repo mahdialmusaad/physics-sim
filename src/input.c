@@ -1,30 +1,21 @@
 #include "input.h"
+#include "physics.h"
 #include "nearby.h"
-#include "state.h"
 
 // Movement direction enum for convenience
 typedef enum { P_FORWARD, P_BACKWARD, P_RIGHT, P_LEFT, P_UP, P_DOWN } p_direction;
 
 p_camera camera = {
-	.default_speed = 20.0f,
+	.default_speed = 2.0f,
 	.sensitivity = 0.1,
-	.position = vec3(-10.0f, 10.0f, 0.0f),
-	.fov = 90.0f * V_RADIANF
+	.position = vec3(-10.0f, 2.0f, 0.0f),
+	.fov = 80.0f * V_RADIANF,
+
+	.yaw = 0.0f, .pitch = 0.0f,
+	.front = vec3(1, 0, 0),
+	.right = vec3(0, 0, 1),
+	.up = vec3(0, 1, 0)
 };
-
-void input_init(void)
-{
-	// Run the mouse logic with empty movement for camera vectors and pvmat to be updated
-	mouse_move_handler(0.0, 0.0);
-}
-
-static void update_pvmat(void)
-{
-	// Calculate and set matrix UBO data to projection mat (perspective) * view mat
-	// The UBO is defined in GLSL code (scene.c init) and is used to determine vertex position.
-	mat4 res = vmul(mat4perspective(camera.fov, state.aspect, 0.1f, 1000.0f), mat4lookat(camera.position, vadd(camera.position, camera.front), camera.up));
-	mglBufferDataPartial(&graphics.pvmat_ubo, &res, 0, sizeof res);
-}
 
 void mouse_move_handler(double dx, double dy)
 {
@@ -38,9 +29,6 @@ void mouse_move_handler(double dx, double dy)
 	camera.front = vnormalize(vec3(vcos(yr) * vcos(pr), vsin(pr), vsin(yr) * vcos(pr)));
 	camera.right = vnormalize(vcross(camera.front, vec3(0, 1, 0)));
 	camera.up = vnormalize(vcross(camera.right, camera.front));
-
-	// Since camera direction has changed, pvmat needs to be recalculated
-	update_pvmat();
 }
 
 static void camera_move(p_direction dir)
@@ -68,10 +56,6 @@ static void camera_move(p_direction dir)
 		camera.position = vadd(camera.position, vmul(vec3(0, 1, 0), -intensity));
 		break;
 	}
-
-	// Camera position is also needed in shader code for directional lighting calculations
-	mglSetUniform(&graphics.objects, &graphics.campos, 1, &camera.position);
-	update_pvmat();
 }
 
 void key_event_handler(int key, int action)
@@ -81,13 +65,11 @@ void key_event_handler(int key, int action)
 	if (action != GLFW_PRESS) return; // Only focus on keydown events.
 
 	if (key == GLFW_KEY_ESCAPE) glfwSetWindowShouldClose(state.window, GLFW_TRUE); // You can work this out.
-
-
+	if (key == GLFW_KEY_LEFT_SUPER) glfwSetInputMode(state.window, GLFW_CURSOR, GLFW_CURSOR_NORMAL); // Free mouse when pressing super key.
 
 	// Physics debug keys for timescale.
 	if (key == GLFW_KEY_COMMA) environment.timescale = vmax(environment.timescale - 0.1f, 0.0f);
 	if (key == GLFW_KEY_PERIOD) environment.timescale += 0.1f;
-
 	if (key == GLFW_KEY_COMMA || key == GLFW_KEY_PERIOD) printf("-- TIMESCALE: %f\n", environment.timescale);
 }
 
@@ -107,6 +89,6 @@ void frame_inputs_check(void)
 	if (glfwGetKey(state.window, GLFW_KEY_SPACE) == GLFW_PRESS) camera_move(P_UP);
 	if (glfwGetKey(state.window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS) camera_move(P_DOWN);
 
-	/* Visualise BVH AABBs for debugging purposes as wireframe cubes. */
+	// Visualise BVH AABBs for debugging purposes as wireframe cubes.
 	if (glfwGetKey(state.window, GLFW_KEY_X) == GLFW_PRESS) bvh_debug_draw();
 }

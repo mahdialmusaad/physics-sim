@@ -18,12 +18,11 @@ add_subdirectory(external/mgl)
 # Create the final executable, compiling all the source files.
 add_executable(app
 	src/main.c
-	src/vmath.c
-
 	src/input.c
 	src/scene.c
 	src/nearby.c
 	src/custom.c
+	src/helper.c
 	src/physics.c
 	src/collisions.c
 )

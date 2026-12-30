@@ -1,69 +1,79 @@
 #ifndef SCENE_H
 #define SCENE_H
 
-#include "vmath/vmath.h"
-#include "mgl/mgl.h"
-
 #include "helper.h"
 
-#define MAX_OBJECTS_PER_MESH 256
+#define MAX_OBJECTS 4096
+
 #define DEFAULT_RESTITUTION 0.2f
 #define DEFAULT_FRICTION 0.8f
+#define DEFAULT_COLOR vec3(0.5,0.5,0.5)
+#define DEFAULT_SCALE vec3(1,1,1)
 
-typedef struct
-{
-	vec3 pos, normal;
-} p_vertex;
+#define PVMAT_UBO_BINDING_POINT 0
+
+#define OBJINDEX(obj) ((int)((obj) - scene.objects))
 
 typedef enum
 {
 	P_CUBE,
-	UNIQUE_MESHES
+	MESHES_COUNT
 } p_mesh_id;
 
 typedef struct
 {
-	const p_vertex *vertices;
-	size_t count;
-
-	float mass;
-	float drag;
-	float cross;
+	int start, count;
+	float mass, drag, cross;
 } p_mesh;
+
+extern p_mesh meshes[MESHES_COUNT];
 
 typedef struct
 {
-	vec3 position; quat rotation; vec3 scale;
+	mgl_buffer pvmat_ubo;
+	mgl_uniform campos, lightcol, lightdir;
+	mgl_program objects;
+} p_graphical;
+
+extern p_graphical graphics;
+
+typedef struct { vec3 min, max; } p_aabb;
+typedef struct { mat3 axes; vec3 center, halfext; } p_obb;
+
+typedef struct
+{
+	unsigned int is_static : 1, is_touching : 1, is_sleeping : 1, pair_index;
 	vec3 velocity, angular_velocity;
+	mat3 iitensor;
+	float imass;
+	float restitution, friction;
+	p_obb obb;
+	vec3 position;
+	p_aabb aabb;
+	int bvh_id;
+	float sleep_timer;
+	quat rotation; vec3 scale;
 	vec3 color;
-	float restitution, friction, sleep_timer;
-	int cellc, index, mesh_id, bvh_id;
-	int is_static, is_touching, is_sleeping;
+	float motion;
+	p_mesh_id mesh;
+	uint64_t col_hash;
 } p_object;
 
 typedef struct
 {
+	p_object objects[MAX_OBJECTS];
+	int count;
+
 	mgl_datastore ds;
-	mgl_buffer matrices, colours;
-	mgl_buffer vbo;
+	mgl_buffer matrices, colors, vbo, indirect;
+} p_scene;
 
-	p_object objects[MAX_OBJECTS_PER_MESH];
-	int n_objects;
-} p_drawer;
-
-extern p_mesh meshes[UNIQUE_MESHES];
-extern p_drawer drawers[UNIQUE_MESHES];
+extern p_scene scene;
 
 void scene_init(void);
-void setcol(p_object *obj, vec3 col);
-
-p_object *scene_add(p_mesh_id type);
-mat4 object_model(const p_object *obj);
-mat4 object_normal(mat4 model);
-void scene_draw(void);
 void scene_deinit(void);
 
-void scene_debug_line(vec3 p1, vec3 c1, vec3 p2, vec3 c2);
-void scene_debug_cube(vec3 min, vec3 max, vec3 col);
+p_object *scene_add(p_mesh_id type);
+void scene_draw(void);
 
 #endif
